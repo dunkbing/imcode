@@ -115,6 +115,8 @@ struct App : imshell::Delegate {
     void machineKeep(const std::string& name, std::string pem); // imports a key, then connects again
     bool machineKeysStale = true;    // reread the keychain's key names
     std::vector<std::string> machineKeys;
+    std::map<std::string, std::string> machinePublic; // key name -> its public key line, for generated keys
+    std::string machineNotice;       // what the key buttons did
     std::string pickError; // the machine picked in the sidebar could not be reached
     bool machineDialog(bool inSettings);
     // the first time a machine is reached: its earlier agent sessions, offered as projects and threads

@@ -92,6 +92,7 @@ namespace Ssh {
     namespace {
         constexpr const char* kKeyService = "imcode.ssh.key";
         constexpr const char* kKeyIndex = "imcode.ssh.keys"; // service of the entry that lists the names
+        constexpr const char* kPubService = "imcode.ssh.pub"; // a generated key's public half
         constexpr const char* kPassService = "imcode.ssh.pass";       // a key's kept passphrase
         constexpr const char* kHostKeyService = "imcode.ssh.hostkey"; // the key chosen for a host
         std::atomic<bool> gRemember{true};
@@ -999,6 +1000,7 @@ namespace Ssh {
     void removeKey(const std::string& name) {
         Keychain::remove(kKeyService, name);
         Keychain::remove(kPassService, name);
+        Keychain::remove(kPubService, name);
         auto names = keyNames();
         std::erase(names, name);
         saveIndex(names);
@@ -1014,6 +1016,19 @@ namespace Ssh {
 
     void rememberPassphrases(bool on) {
         gRemember = on;
+    }
+
+    std::string generateKey(const std::string& name, std::string& error) {
+        std::string priv, pub;
+        if (!makeKey(priv, pub, error) || !importKey(name, priv, error)) {
+            return "";
+        }
+        Keychain::write(kPubService, name, pub);
+        return pub;
+    }
+
+    std::string publicKey(const std::string& name) {
+        return Keychain::read(kPubService, name);
     }
 
 } // namespace Ssh

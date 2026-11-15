@@ -314,6 +314,12 @@ bool App::machineDialog(bool inSettings) {
         if (TARGET_OS_IPHONE) { // phones have no ~/.ssh: keys come from the files app or the clipboard
             if (std::exchange(machineKeysStale, false)) {
                 machineKeys = Ssh::keyNames();
+                machinePublic.clear();
+                for (const std::string& key : machineKeys) {
+                    if (std::string pub = Ssh::publicKey(key); !pub.empty()) {
+                        machinePublic[key] = std::move(pub);
+                    }
+                }
                 if (std::ranges::find(machineKeys, machineKey) == machineKeys.end()) {
                     machineKey.clear();
                 }
@@ -325,15 +331,22 @@ bool App::machineDialog(bool inSettings) {
                 ImGui::AlignTextToFramePadding();
                 const bool chosen = machineKey == key;
                 if (ImGui::Selectable(("##pick" + key).c_str(), chosen, 0,
-                                      ImVec2(ImGui::GetContentRegionAvail().x - 90, 0))) {
+                                      ImVec2(ImGui::GetContentRegionAvail().x - 180, 0))) {
                     machineKey = chosen ? "" : key;
                 }
                 ImGui::SameLine(0, 0);
                 ImGui::TextColored(chosen ? colors.blue : colors.overlay1, ICON_FA_KEY);
                 ImGui::SameLine(0, 10);
                 ImGui::TextUnformatted(key.c_str());
-                ImGui::SameLine(ImGui::GetContentRegionMax().x - 80);
-                if (imshell::Button("Remove", imshell::ButtonVariant::Secondary, ImVec2(80, 0))) {
+                ImGui::SameLine(ImGui::GetContentRegionMax().x - 170);
+                if (const auto pub = machinePublic.find(key); pub != machinePublic.end()) {
+                    if (imshell::Button("Public key", imshell::ButtonVariant::Secondary, ImVec2(94, 0))) {
+                        ImGui::SetClipboardText(pub->second.c_str());
+                        machineNotice = "Public key copied. Add it to ~/.ssh/authorized_keys on the machine.";
+                    }
+                }
+                ImGui::SameLine(ImGui::GetContentRegionMax().x - 70);
+                if (imshell::Button("Remove", imshell::ButtonVariant::Secondary, ImVec2(70, 0))) {
                     Ssh::removeKey(key);
                     machineKeysStale = true;
                 }
@@ -361,7 +374,27 @@ bool App::machineDialog(bool inSettings) {
                 const char* clip = ImGui::GetClipboardText();
                 machineKeep(name, clip ? clip : "");
             }
+            ImGui::SameLine(0, 8);
+            if (imshell::Button("Generate a key", imshell::ButtonVariant::Secondary)) {
+                std::string name = "imcode key", error;
+                for (int n = 2; std::ranges::find(machineKeys, name) != machineKeys.end(); ++n) {
+                    name = "imcode key " + std::to_string(n);
+                }
+                if (const std::string pub = Ssh::generateKey(name, error); pub.empty()) {
+                    machineError = error;
+                } else {
+                    machineError.clear();
+                    ImGui::SetClipboardText(pub.c_str());
+                    machineNotice = "New key made, and its public key copied. Add it to ~/.ssh/authorized_keys on the machine, then Add.";
+                    machineKeysStale = true;
+                }
+            }
             ImGui::Checkbox("Remember a key's passphrase", &machineRemember);
+            if (!machineNotice.empty()) {
+                ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
+                ImGui::TextWrapped("%s", machineNotice.c_str());
+                ImGui::PopStyleColor();
+            }
         }
         if (std::exchange(machineRetry, false)) {
             enter = true;

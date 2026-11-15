@@ -75,4 +75,12 @@ namespace Ssh {
     // whether a passphrase that unlocked an imported key is kept in the keychain (on at start)
     void rememberPassphrases(bool on);
 
+    // a new ed25519 key pair: the private key in openssh's text format and the public key as
+    // one authorized_keys line. nothing is stored
+    bool makeKey(std::string& privateKey, std::string& publicKey, std::string& error);
+    // makeKey, kept under name; returns the public key line, empty with the reason in error
+    std::string generateKey(const std::string& name, std::string& error);
+    // the public key line of a generated key; empty for one that was imported
+    std::string publicKey(const std::string& name);
+
 } // namespace Ssh
