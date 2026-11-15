@@ -1634,6 +1634,9 @@ void App::threadBody(Thread& t) {
     static std::map<const Thread*, RowHeights> rowHeights;
     RowHeights& rows = rowHeights[&t];
     // a new width keeps the old heights as estimates: clearing them made every row a guess each frame of a drag
+    if (std::fabs(rows.width - rowWidth) > 0.5f) {
+        imshell::requestFrames(std::chrono::milliseconds(300)); // the reflow's catch-up frames (heights, scroll anchor) must be drawn, not left until the next event
+    }
     rows.width = rowWidth;
     rows.h.resize(t.items.size(), 0.0f);
     float guess = 120.0f;
