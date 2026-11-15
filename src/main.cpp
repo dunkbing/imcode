@@ -961,7 +961,7 @@ void App::frame() {
                                          : area;
     const bool narrow = content.size.x < 720; // one pane at a time
     if (TARGET_OS_IPHONE) { // the strips by the status bar and home indicator are the clear colour, the window background
-        ImGui::GetStyle().Colors[ImGuiCol_WindowBg] = narrow && data.onboarded && (sidebarOpen || current < 0) ? colors.mantle : imshell::CurrentTheme().background;
+        ImGui::GetStyle().Colors[ImGuiCol_WindowBg] = narrow && data.onboarded ? colors.mantle : imshell::CurrentTheme().background;
     }
     imshell::TitleBar bar{area.pos, ImVec2(area.size.x, barHeight), headless ? 78.0f : 12.0f, 0};
     if (ownBar) {
@@ -1017,7 +1017,7 @@ void App::frame() {
         barLead = ImGui::GetCursorScreenPos().x;
     }
     ImGui::AlignTextToFramePadding();
-    if (data.onboarded && current >= 0) {
+    if (data.onboarded && current >= 0 && !(TARGET_OS_IPHONE && narrow && phoneBold && sidebarOpen)) {
         // at the right end, before the os's own buttons
         ImGui::SameLine();
         ImGui::SetCursorScreenPos(ImVec2(bar.pos.x + bar.size.x - bar.rightInset - 112,
