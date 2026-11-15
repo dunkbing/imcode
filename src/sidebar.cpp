@@ -365,7 +365,7 @@ void App::sidebar() {
             ImGui::Dummy(ImVec2(0, 0)); // imgui wants an item after a cursor move
             return clicked;
         };
-        if (row("local", ICON_FA_LAPTOP, "This computer", !away, -1)) {
+        if (!TARGET_OS_IPHONE && row("local", ICON_FA_LAPTOP, "This computer", !away, -1)) { // a phone has no local projects
             selectMachine("");
             ImGui::CloseCurrentPopup();
         }
