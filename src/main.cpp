@@ -1019,10 +1019,10 @@ void App::frame() {
             const float top = ImGui::GetCursorPosY();
             ImGui::SetCursorPosX(current >= 0 ? ImGui::GetCursorPosX() + 6 : 20);
             ImGui::PushFont(phoneBold, 24);
-            ImGui::SetCursorPosY(top + 11 - ImGui::GetTextLineHeight() * 0.5f - 6); // centred on the 22 pt buttons; the glyphs sit 6 pt low in the line box
+            ImGui::SetCursorPosY(top + barButtonSize().y * 0.5f - ImGui::GetTextLineHeight() * 0.5f - 6); // centred on the buttons; the glyphs sit 6 pt low in the line box
             ImGui::TextUnformatted("Threads");
             ImGui::PopFont();
-            ImGui::SetCursorPos(ImVec2(display.x - (3 * 30 + 2 * 6) - 14, top));
+            ImGui::SetCursorPos(ImVec2(display.x - (3 * barButtonSize().x + 2 * 6) - 14, top));
         }
         sidebarButtons();
         ImGui::SameLine(0, 12);
@@ -1032,7 +1032,7 @@ void App::frame() {
     if (data.onboarded && current >= 0 && !(TARGET_OS_IPHONE && narrow && phoneBold && sidebarOpen)) {
         // at the right end, before the os's own buttons
         ImGui::SameLine();
-        ImGui::SetCursorScreenPos(ImVec2(bar.pos.x + bar.size.x - bar.rightInset - 112,
+        ImGui::SetCursorScreenPos(ImVec2(bar.pos.x + bar.size.x - bar.rightInset - (3 * barButtonSize().x + 2 * 6 + 10),
                                          ImGui::GetCursorScreenPos().y));
         if (barButton(ICON_FA_TERMINAL, terminalOpen)) {
             toggleTerminal();
@@ -1286,7 +1286,7 @@ void App::frame() {
             // from the conversation's edge (after the buttons when they reach it) to short of the icons, the project
             // dropped first, then the title
             const float left = std::max(crumb.left, barLead);
-            float right = std::min(crumb.right, bar.pos.x + bar.size.x - bar.rightInset - 112 - 12);
+            float right = std::min(crumb.right, bar.pos.x + bar.size.x - bar.rightInset - (3 * barButtonSize().x + 2 * 6 + 10) - 12);
             const float noteW = crumb.note.empty() ? 0.0f : ImGui::CalcTextSize(crumb.note.c_str()).x;
             if (noteW > 0 && right - noteW - 24 > crumb.left) {
                 barList->AddText(ImVec2(right - noteW, bar.pos.y + (bar.size.y - ImGui::GetTextLineHeight()) * 0.5f),

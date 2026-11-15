@@ -1,6 +1,7 @@
 #pragma once
 
 #include "IconsFontAwesome6.h"
+#include "platform.hpp"
 #include "acp_host/host.hpp"
 #include "acp_host/registry.hpp"
 #include "git.hpp"
@@ -68,6 +69,11 @@ namespace Round {
 
 // the panels start this far above the main window's padding, so the conversation header sits close to the top; sidebar() adds it back inside
 constexpr float kPanelTopShift = 16;
+
+// a title-bar icon button: larger on a phone, where a finger presses it
+inline ImVec2 barButtonSize() {
+    return TARGET_OS_IPHONE ? ImVec2(36, 28) : ImVec2(30, 22);
+}
 
 struct App : imshell::Delegate {
     imshell::App* shell = nullptr; // the window: uploads textures

@@ -448,7 +448,7 @@ bool App::barButton(const char* icon, bool on, bool hideIcon) {
     ImGui::PushStyleColor(ImGuiCol_Text, hideIcon ? ImVec4(0, 0, 0, 0) : on ? colors.text : colors.subtext0);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, Round::Row);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
-    const bool pressed = ImGui::Button(icon, ImVec2(30, 22));
+    const bool pressed = ImGui::Button(icon, barButtonSize());
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(3);
     return pressed;
@@ -459,7 +459,8 @@ bool App::sidebarToggle(bool shown) {
     const Colors colors = themeColors();
     const bool pressed = barButton("##sidebar-toggle", false, true);
     const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
-    const ImVec2 size(16, 13);
+    const float grow = barButtonSize().x / 30;
+    const ImVec2 size(16 * grow, 13 * grow); // the glyph grows with its button
     const ImVec2 from(std::floor((min.x + max.x - size.x) * 0.5f) + 0.5f, std::floor((min.y + max.y - size.y) * 0.5f) + 0.5f);
     const ImVec2 to(from.x + size.x, from.y + size.y);
     const ImU32 ink = ImGui::GetColorU32(shown || ImGui::IsItemHovered() ? colors.text : colors.subtext0);
