@@ -234,6 +234,10 @@ bool App::machineDialog(bool inSettings) {
                 machineError = host + " is already there";
             } else {
                 machineError.clear();
+                if (TARGET_OS_IPHONE) {
+                    Ssh::setHostKey(host, machineKey);
+                    Ssh::rememberPassphrases(machineRemember);
+                }
                 machineTrying = host;
                 machineOp.start([host, secret = machineSecret] {
                     MachineTry out{.host = host};
@@ -307,16 +311,25 @@ bool App::machineDialog(bool inSettings) {
             enter |= ui::TextField("Password or key passphrase", machineSecret,
                                    {.password = true, .flags = ImGuiInputTextFlags_EnterReturnsTrue});
         }
-        if (TARGET_OS_IPHONE) { // phones have no ~/.ssh: keys come from the files app
+        if (TARGET_OS_IPHONE) { // phones have no ~/.ssh: keys come from the files app or the clipboard
             if (std::exchange(machineKeysStale, false)) {
                 machineKeys = Ssh::keyNames();
+                if (std::ranges::find(machineKeys, machineKey) == machineKeys.end()) {
+                    machineKey.clear();
+                }
             }
             ImGui::Dummy(ImVec2(0, Theme::Spacing::M));
-            ImGui::TextColored(colors.overlay1, "Keys");
+            ImGui::TextColored(colors.overlay1, machineKeys.empty() ? "Keys" : "Keys (tap one to use only it for this machine)");
             for (const std::string& key : machineKeys) {
                 ImGui::PushID(key.c_str());
                 ImGui::AlignTextToFramePadding();
-                ImGui::TextColored(colors.overlay1, ICON_FA_KEY);
+                const bool chosen = machineKey == key;
+                if (ImGui::Selectable(("##pick" + key).c_str(), chosen, 0,
+                                      ImVec2(ImGui::GetContentRegionAvail().x - 90, 0))) {
+                    machineKey = chosen ? "" : key;
+                }
+                ImGui::SameLine(0, 0);
+                ImGui::TextColored(chosen ? colors.blue : colors.overlay1, ICON_FA_KEY);
                 ImGui::SameLine(0, 10);
                 ImGui::TextUnformatted(key.c_str());
                 ImGui::SameLine(ImGui::GetContentRegionMax().x - 80);
@@ -336,18 +349,19 @@ bool App::machineDialog(bool inSettings) {
                     std::string pem(std::istreambuf_iterator<char>(in), {});
                     std::error_code rm;
                     std::filesystem::remove(path, rm);
-                    std::string error;
-                    if (pem.size() > 64 * 1024) {
-                        machineError = "That file is too big to be a key.";
-                    } else if (Ssh::importKey(std::filesystem::path(path).filename().string(), pem, error)) {
-                        machineError.clear();
-                        machineKeysStale = true;
-                        machineRetry = machineInput[0] != '\0';
-                    } else {
-                        machineError = error;
-                    }
+                    machineKeep(std::filesystem::path(path).filename().string(), pem);
                 }, tmp);
             }
+            ImGui::SameLine(0, 8);
+            if (imshell::Button("Paste a key", imshell::ButtonVariant::Secondary)) {
+                std::string name = "pasted key";
+                for (int n = 2; std::ranges::find(machineKeys, name) != machineKeys.end(); ++n) {
+                    name = "pasted key " + std::to_string(n);
+                }
+                const char* clip = ImGui::GetClipboardText();
+                machineKeep(name, clip ? clip : "");
+            }
+            ImGui::Checkbox("Remember a key's passphrase", &machineRemember);
         }
         if (std::exchange(machineRetry, false)) {
             enter = true;
@@ -376,6 +390,25 @@ bool App::machineDialog(bool inSettings) {
         ImGui::EndPopup();
     }
     return adding;
+}
+
+// keeps a picked or pasted private key; a host already typed is tried again with it
+void App::machineKeep(const std::string& name, std::string pem) {
+    std::string error;
+    machineError.clear();
+    if (pem.size() > 64 * 1024) {
+        machineError = "That is too big to be a key.";
+        return;
+    }
+    if (!pem.empty() && pem.back() != '\n') {
+        pem += '\n'; // the parser wants the final line break
+    }
+    if (Ssh::importKey(name, pem, error)) {
+        machineKeysStale = true;
+        machineRetry = machineInput[0] != '\0';
+    } else {
+        machineError = error;
+    }
 }
 
 // the settings, over the app, one page at a time: closed by its x, escape, or a click outside

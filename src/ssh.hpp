@@ -70,5 +70,9 @@ namespace Ssh {
     // keeps a private key's text under name; false with the reason in error when it is not one
     bool importKey(const std::string& name, const std::string& pem, std::string& error);
     void removeKey(const std::string& name);
+    // the one imported key to use for host (as session() takes it); empty = try them all
+    void setHostKey(const std::string& host, const std::string& name);
+    // whether a passphrase that unlocked an imported key is kept in the keychain (on at start)
+    void rememberPassphrases(bool on);
 
 } // namespace Ssh

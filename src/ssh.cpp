@@ -92,6 +92,12 @@ namespace Ssh {
     namespace {
         constexpr const char* kKeyService = "imcode.ssh.key";
         constexpr const char* kKeyIndex = "imcode.ssh.keys"; // service of the entry that lists the names
+        constexpr const char* kPassService = "imcode.ssh.pass";       // a key's kept passphrase
+        constexpr const char* kHostKeyService = "imcode.ssh.hostkey"; // the key chosen for a host
+        std::atomic<bool> gRemember{true};
+        std::string hostKey(const std::string& host) {
+            return Keychain::read(kHostKeyService, host);
+        }
         using Clock = std::chrono::steady_clock;
 
         std::string home() {
@@ -261,12 +267,13 @@ namespace Ssh {
         }
 
         struct Target {
-            std::string user, host, identityFile;
+            std::string user, host, identityFile, typed; // typed: the name as the app holds it
             int port = 22;
         };
 
         Target resolve(const std::string& name) {
             Target t;
+            t.typed = name;
             std::string rest = name;
             if (const auto at = rest.find('@'); at != std::string::npos) {
                 t.user = rest.substr(0, at);
@@ -347,13 +354,36 @@ namespace Ssh {
                                                            secret.empty() ? nullptr : secret.c_str());
                 }
             }
+            const std::string only = hostKey(t.typed);
             for (const auto& name : keyNames()) {
                 if (libssh2_userauth_authenticated(session)) {
                     break;
                 }
+                if (!only.empty() && name != only) {
+                    continue;
+                }
                 const std::string pem = Keychain::read(kKeyService, name);
-                libssh2_userauth_publickey_frommemory(session, t.user.c_str(), userLen, nullptr, 0, pem.data(),
-                                                      pem.size(), secret.empty() ? nullptr : secret.c_str());
+                const std::string saved = Keychain::read(kPassService, name);
+                std::vector<std::string> tries; // the kept passphrase, then the typed one, else none
+                if (!saved.empty()) {
+                    tries.push_back(saved);
+                }
+                if (!secret.empty() && secret != saved) {
+                    tries.push_back(secret);
+                }
+                if (tries.empty()) {
+                    tries.emplace_back();
+                }
+                for (const auto& pass : tries) {
+                    if (libssh2_userauth_publickey_frommemory(session, t.user.c_str(), userLen, nullptr, 0,
+                                                              pem.data(), pem.size(),
+                                                              pass.empty() ? nullptr : pass.c_str()) == 0) {
+                        if (!pass.empty() && pass != saved && gRemember) {
+                            Keychain::write(kPassService, name, pass);
+                        }
+                        break;
+                    }
+                }
             }
             if (!secret.empty() && !libssh2_userauth_authenticated(session)) {
                 if (offered.find("password") != std::string::npos) {
@@ -968,9 +998,22 @@ namespace Ssh {
 
     void removeKey(const std::string& name) {
         Keychain::remove(kKeyService, name);
+        Keychain::remove(kPassService, name);
         auto names = keyNames();
         std::erase(names, name);
         saveIndex(names);
+    }
+
+    void setHostKey(const std::string& host, const std::string& name) {
+        if (name.empty()) {
+            Keychain::remove(kHostKeyService, host);
+        } else {
+            Keychain::write(kHostKeyService, host, name);
+        }
+    }
+
+    void rememberPassphrases(bool on) {
+        gRemember = on;
     }
 
 } // namespace Ssh
