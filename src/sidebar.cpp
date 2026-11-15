@@ -83,7 +83,7 @@ void App::sidebar() {
     };
     std::string_view lastGroup;
     if (phone) {
-        ImGui::PushFont(phoneFont, 15); // the list's own face and size
+        ImGui::PushFont(phoneFont, ImGui::GetStyle().FontSizeBase); // the list's own face, at the app size
     }
     const float line = ImGui::GetTextLineHeight();
     for (const int i : order) {

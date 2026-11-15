@@ -159,19 +159,20 @@ std::string ago(long long unixSeconds) {
 
 void App::setup() {
     static const ImWchar iconRanges[] = {ICON_MIN_FA, ICON_MAX_16_FA, 0};
+    const float textSize = TARGET_OS_IPHONE ? 16.5f : 15.0f; // a little larger on a phone held at arm's length
     const EmbeddedFont* text = findEmbeddedFont("JetBrainsMono-Medium");
     const EmbeddedFont* icons = findEmbeddedFont("fa-solid-900");
     ImFont* base = nullptr;
     if (text && icons) {
         base = imshell::AddFont({{text->data, text->size}, {icons->data, icons->size, iconRanges, true}},
-                        15.0f);
+                        textSize);
     }
 #if TARGET_OS_IPHONE
     // the phone list keeps the desktop face; its large title is the bold weight
     const EmbeddedFont* bold = findEmbeddedFont("JetBrainsMono-Bold");
     if (base && bold && icons) {
         phoneFont = base;
-        phoneBold = imshell::AddFont({{bold->data, bold->size}, {icons->data, icons->size, iconRanges, true}}, 15.0f, false, false);
+        phoneBold = imshell::AddFont({{bold->data, bold->size}, {icons->data, icons->size, iconRanges, true}}, textSize, false, false);
     }
 #endif
     // replies: our fonts, our colours for code, icon glyphs on the copy button
