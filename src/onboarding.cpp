@@ -415,31 +415,39 @@ void App::keysSheetDraw() {
         ImGui::PushID(key.c_str());
         const bool chosen = machineKey == key;
         const bool hasPublic = machinePublic.contains(key);
-        const float buttons = 70 + 8 + (hasPublic ? 94 + 8 : 0);
-        // tapping the name picks it as the only key for this machine
-        if (ImGui::Selectable((std::string(ICON_FA_KEY "  ") + key + "###pick").c_str(), chosen, ImGuiSelectableFlags_NoAutoClosePopups,
-                              ImVec2(ImGui::GetContentRegionAvail().x - buttons, 0))) {
+        const float h = ImGui::GetFrameHeight();
+        const float buttons = h + 8 + (hasPublic ? h + 8 : 0);
+        // a checkbox and the name, both one tap target: the ticked key is the only one used for this machine, none ticked tries them all
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        if (ImGui::InvisibleButton("##pick", ImVec2(ImGui::GetContentRegionAvail().x - buttons, h))) {
             machineKey = chosen ? "" : key;
         }
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const float box = 22;
+        const ImVec2 min(at.x + 2, at.y + (h - box) * 0.5f);
+        draw->AddRectFilled(min, ImVec2(min.x + box, min.y + box), ImGui::GetColorU32(chosen ? colors.blue : colors.surface0), 6);
+        if (!chosen) {
+            draw->AddRect(min, ImVec2(min.x + box, min.y + box), ImGui::GetColorU32(colors.overlay0), 6);
+        } else {
+            const ImVec2 mark = ImGui::CalcTextSize(ICON_FA_CHECK);
+            draw->AddText(ImVec2(min.x + (box - mark.x) * 0.5f, min.y + (box - mark.y) * 0.5f),
+                          ImGui::GetColorU32(imshell::CurrentTheme().background), ICON_FA_CHECK);
+        }
+        const std::string label = std::string(ICON_FA_KEY "  ") + key;
+        draw->AddText(ImVec2(min.x + box + 12, at.y + (h - ImGui::GetTextLineHeight()) * 0.5f), ImGui::GetColorU32(colors.text), label.c_str());
         if (hasPublic) {
             ImGui::SameLine(0, 8);
-            if (imshell::Button("Public key", imshell::ButtonVariant::Secondary, ImVec2(94, 0))) {
+            if (imshell::IconButton(ICON_FA_COPY, imshell::ButtonVariant::Secondary, ImVec2(h, h))) {
                 ImGui::SetClipboardText(machinePublic[key].c_str());
                 machineNotice = "Public key copied. Add it to ~/.ssh/authorized_keys on the machine.";
             }
         }
         ImGui::SameLine(0, 8);
-        if (imshell::Button("Remove", imshell::ButtonVariant::Secondary, ImVec2(70, 0))) {
+        if (imshell::IconButton(ICON_FA_TRASH, imshell::ButtonVariant::Secondary, ImVec2(h, h))) {
             Ssh::removeKey(key);
             machineKeysStale = true;
         }
         ImGui::PopID();
-    }
-    if (!machineKeys.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, colors.overlay1);
-        ImGui::TextWrapped(machineKey.empty() ? "Every key is tried. Tap one to use only it for this machine."
-                                              : "Only the highlighted key is used for this machine.");
-        ImGui::PopStyleColor();
     }
     ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
     const ImVec2 third((ImGui::GetContentRegionAvail().x - 16) / 3, 0);
