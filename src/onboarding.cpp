@@ -688,19 +688,54 @@ void App::settingsDraw() {
     switch (settingsTab) {
     case 0: { // the look: one of imshell's themes
         heading("APPEARANCE", nullptr);
-        ImGui::AlignTextToFramePadding(); // level with the list beside it
-        ImGui::TextColored(colors.subtext0, "Theme");
-        ImGui::SameLine(110);
-        ImGui::SetNextItemWidth(220);
-        if (ImGui::BeginCombo("##theme", imshell::CurrentTheme().name)) {
-            for (const auto& theme : imshell::Themes()) {
-                if (ImGui::Selectable(theme.name, theme.id == data.theme)) {
-                    applyTheme(theme.id);
-                    save();
-                }
+        // a grid of cards, each a small mock window drawn in that theme's own colours
+        const auto& themes = imshell::Themes();
+        constexpr float gap = 10, previewHeight = 64;
+        const float width = ImGui::GetContentRegionAvail().x;
+        const int columns = std::max(2, static_cast<int>((width + gap) / (140 + gap)));
+        const float card = (width - gap * (columns - 1)) / columns;
+        const float cell = previewHeight + ImGui::GetTextLineHeight() + 10;
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const auto ink = [](const ImVec4& c) { return ImGui::GetColorU32(c); };
+        int index = 0;
+        for (const auto& theme : themes) {
+            const ImVec2 at(origin.x + (index % columns) * (card + gap), origin.y + (index / columns) * (cell + gap));
+            ImGui::SetCursorScreenPos(at);
+            ImGui::PushID(theme.id);
+            const bool pick = ImGui::InvisibleButton("##theme", ImVec2(card, cell));
+            const bool chosen = theme.id == data.theme, hot = ImGui::IsItemHovered();
+            ImGui::PopID();
+            const ImVec2 to(at.x + card, at.y + previewHeight);
+            draw->AddRectFilled(at, to, ink(theme.background), 8);
+            // the side panel, then a title, two quiet lines, a button and the code colours
+            draw->AddRectFilled(at, ImVec2(at.x + card * 0.24f, to.y), ink(theme.sidebar), 8, ImDrawFlags_RoundCornersLeft);
+            const float x = at.x + card * 0.24f + 10, room = card * 0.76f - 20;
+            draw->AddRectFilled(ImVec2(x, at.y + 10), ImVec2(x + room * 0.5f, at.y + 15), ink(theme.foreground), 2);
+            draw->AddRectFilled(ImVec2(x, at.y + 22), ImVec2(x + room * 0.85f, at.y + 26), ink(theme.mutedForeground), 2);
+            draw->AddRectFilled(ImVec2(x, at.y + 31), ImVec2(x + room * 0.6f, at.y + 35), ink(theme.mutedForeground), 2);
+            draw->AddRectFilled(ImVec2(x + room * 0.58f, to.y - 18), ImVec2(x + room, to.y - 8), ink(theme.primary), 5);
+            const ImVec4 dots[] = {theme.syntax.keyword, theme.syntax.string, theme.syntax.function};
+            for (int d = 0; d < 3; ++d) {
+                draw->AddCircleFilled(ImVec2(x + 4 + d * 11, to.y - 13), 3.5f, ink(dots[d]));
             }
-            ImGui::EndCombo();
+            // the pick: a ring in this window's accent; hovered: a quiet outline
+            draw->AddRect(at, to, ink(chosen ? colors.blue : hot ? colors.overlay1 : theme.border), 8, 0, chosen ? 2.5f : 1);
+            const float line = ImGui::GetTextLineHeight();
+            draw->AddText(ImVec2(at.x + 2, to.y + 6), ink(chosen ? colors.text : colors.subtext0), theme.name);
+            if (chosen) {
+                draw->AddText(ImVec2(at.x + card - ImGui::CalcTextSize(ICON_FA_CHECK).x - 2, to.y + 6 + (line - ImGui::GetFontSize()) * 0.5f),
+                              ink(colors.blue), ICON_FA_CHECK);
+            }
+            if (pick) {
+                applyTheme(theme.id);
+                save();
+            }
+            ++index;
         }
+        const int rows = (index + columns - 1) / columns;
+        ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + rows * (cell + gap)));
+        ImGui::Dummy(ImVec2(0, 0));
         break;
     }
     case 1:
