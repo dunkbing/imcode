@@ -300,7 +300,7 @@ void App::agentIconAt(const std::string& agentId, ImVec2 min, float size) {
 
 void App::projectPopup() {
     const Colors colors = themeColors();
-    ImGui::SetNextWindowSize(ImVec2(380, 0));
+    ImGui::SetNextWindowSize(ImVec2(std::min(380.0f, ImGui::GetIO().DisplaySize.x - 16), 0)); // a phone is narrower than 380
     ImGui::PushStyleColor(ImGuiCol_PopupBg, colors.mantle);
     ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, Round::Dialog);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8, 8));
@@ -311,19 +311,32 @@ void App::projectPopup() {
         return;
     }
     const float line = ImGui::GetTextLineHeight();
+    // the text cut with dots to fit a width, on a character boundary
+    const auto fit = [](std::string text, float room) {
+        if (ImGui::CalcTextSize(text.c_str()).x <= room) {
+            return text;
+        }
+        do {
+            do {
+                text.pop_back();
+            } while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0) == 0x80);
+        } while (!text.empty() && ImGui::CalcTextSize((text + "...").c_str()).x > room);
+        return text + "...";
+    };
     auto row = [&](const std::string& id, const char* icon, const std::string& title,
                    const std::string& detail, bool chosen) {
         const ImVec2 at = ImGui::GetCursorPos();
+        const float room = ImGui::GetContentRegionAvail().x - 38 - 8; // the text column
         const float height = detail.empty() ? line + 12 : line * 2 + 14;
         const bool clicked = rowButton(("##" + id).c_str(), chosen, height);
         const ImVec2 next = ImGui::GetCursorPos();
         ImGui::SetCursorPos(ImVec2(at.x + 10, at.y + 6));
         ImGui::TextColored(colors.subtext0, "%s", icon);
         ImGui::SameLine(at.x + 38);
-        ImGui::TextUnformatted(title.c_str());
+        ImGui::TextUnformatted(fit(title, room).c_str());
         if (!detail.empty()) {
             ImGui::SetCursorPos(ImVec2(at.x + 38, at.y + 6 + line + 2));
-            ImGui::TextColored(colors.overlay1, "%s", detail.c_str());
+            ImGui::TextColored(colors.overlay1, "%s", fit(detail, room).c_str());
         }
         ImGui::SetCursorPos(ImVec2(next.x, next.y - ImGui::GetStyle().ItemSpacing.y + 2));
         ImGui::Dummy(ImVec2(0, 0)); // imgui wants an item after a cursor move
