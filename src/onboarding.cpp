@@ -253,8 +253,9 @@ bool App::machineDialog(bool inSettings) {
         ImGui::TextUnformatted("Add a machine");
         ImGui::PopFont();
         ImGui::SameLine();
-        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - ImGui::CalcTextSize("Esc").x);
-        ImGui::TextColored(colors.overlay1, "Esc");
+        const float closeSize = ImGui::GetFrameHeight();
+        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - closeSize);
+        const bool closeX = imshell::IconButton(ICON_FA_XMARK, imshell::ButtonVariant::Secondary, ImVec2(closeSize, closeSize));
         ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
         ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
         ImGui::TextWrapped(TARGET_OS_IPHONE ? "A server, a Mac mini, a box at home. ImCode reaches it over ssh."
@@ -363,7 +364,7 @@ bool App::machineDialog(bool inSettings) {
             ImGui::TextWrapped("%s", machineError.c_str());
             ImGui::PopStyleColor();
         }
-        if (done || (!sheetOpen && (ImGui::IsKeyPressed(ImGuiKey_Escape) ||
+        if (done || (closeX && !sheetOpen) || (!sheetOpen && (ImGui::IsKeyPressed(ImGuiKey_Escape) ||
             (ImGui::IsMouseClicked(0) && !ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows |
                                                                  ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))))) {
             if (!done) {
