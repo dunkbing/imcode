@@ -1,5 +1,6 @@
 #include "tip.hpp"
 #include "app.hpp"
+#include <cmath>
 #include "imshell/spinner.hpp"
 #include "home.hpp"
 #include "remote.hpp"
@@ -1630,6 +1631,34 @@ void App::threadBody(Thread& t) {
     const bool virtualize = !find.open; // the find bar jumps to rows that must exist
     constexpr float overdraw = 800;
     const float viewTop = ImGui::GetScrollY(), gapSpacing = ImGui::GetStyle().ItemSpacing.y;
+    // one line a second while the view moves: how the scroll position steps from frame to frame
+    // (uneven steps, stops in the middle of a motion, back-and-forth) and how often the anchoring fires
+    static struct ScrollTally {
+        float last = 0, d1 = 0, d2 = 0, biggest = 0, moved = 0, shifted = 0;
+        int frames = 0, stops = 0, reversals = 0, shifts = 0;
+        double windowFrom = trace::nowMs();
+        void frame(float y) {
+            const float d = y - last;
+            last = y;
+            if (d != 0) {
+                frames++, moved += std::fabs(d), biggest = std::max(biggest, std::fabs(d));
+                stops += d2 != 0 && d1 == 0;     // moving, one frame still, moving again
+                reversals += d1 != 0 && (d1 < 0) != (d < 0);
+            }
+            d2 = d1, d1 = d;
+            if (const double now = trace::nowMs(); now - windowFrom >= 1000) {
+                if (frames > 0) {
+                    trace::line(std::format("scroll  moved-frames={} distance={:.0f} biggest-step={:.1f} stops={} reversals={} anchor-shifts={} shifted={:.0f}",
+                                            frames, moved, biggest, stops, reversals, shifts, shifted));
+                }
+                *this = ScrollTally{.last = y, .windowFrom = now};
+            }
+        }
+        void shift(float s) {
+            shifts += s != 0, shifted += std::fabs(s);
+        }
+    } scrollTally;
+    scrollTally.frame(viewTop);
     const float drawFrom = viewTop - overdraw, drawTo = viewTop + ImGui::GetWindowHeight() + overdraw;
     float shiftAbove = 0; // rows wholly above the view changed height: the view moves by it to stay on its text
     // not at the end: rows above that changed height move the rows after them in this frame too (the scroll
@@ -1704,6 +1733,7 @@ void App::threadBody(Thread& t) {
         ui::Progress(-1, t.starting() ? startText.c_str() : working.c_str(), 200);
         ImGui::Dummy(ImVec2(0, Theme::Spacing::M)); // clear of the child's bottom edge
     }
+    scrollTally.shift(shiftAbove);
     ImGui::PopTextWrapPos();
     ImGui::Unindent(left);
     // a scroll up while history is still arriving stops the pull to the end. over a code block (a
