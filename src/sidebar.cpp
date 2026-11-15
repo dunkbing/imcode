@@ -495,8 +495,9 @@ void App::sidebarButtons() {
                                     : "All projects");
     }
     // under its button, left edges aligned
-    ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + 6));
-    ImGui::SetNextWindowSize(ImVec2(300, 0));
+    const float popupWidth = std::min(300.0f, ImGui::GetIO().DisplaySize.x - 16); // a phone is narrower than the list
+    ImGui::SetNextWindowPos(ImVec2(std::clamp(ImGui::GetItemRectMin().x, 8.0f, ImGui::GetIO().DisplaySize.x - popupWidth - 8), ImGui::GetItemRectMax().y + 6));
+    ImGui::SetNextWindowSize(ImVec2(popupWidth, 0));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, colors.mantle);
     ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, Round::Dialog);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8, 8));

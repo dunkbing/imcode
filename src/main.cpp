@@ -1005,7 +1005,7 @@ void App::frame() {
             const float top = ImGui::GetCursorPosY();
             ImGui::SetCursorPosX(current >= 0 ? ImGui::GetCursorPosX() + 6 : 20);
             ImGui::PushFont(phoneBold, 24);
-            ImGui::SetCursorPosY(top - 3);
+            ImGui::SetCursorPosY(top + 11 - ImGui::GetTextLineHeight() * 0.5f); // centred on the 22 pt buttons
             ImGui::TextUnformatted("Threads");
             ImGui::PopFont();
             ImGui::SetCursorPos(ImVec2(display.x - (3 * 30 + 2 * 6) - 14, top));
