@@ -1,4 +1,4 @@
-#include <TargetConditionals.h>
+#include "platform.hpp"
 #include "app.hpp"
 #include "text.hpp"
 #include "trace.hpp"
@@ -919,14 +919,16 @@ void App::frame() {
     }
 
     const Colors colors = themeColors();
-    // without a window the bar is a plain strip, with room where the os buttons would be
+    // without a window, and on ios (no title bar, a status bar above), the bar is a plain strip: with room where the
+    // os buttons would be, and below the safe area
     const ImVec2 display = ImGui::GetIO().DisplaySize;
-    const imshell::Rect content =
-        headless ? imshell::Rect{ImVec2(0, barHeight), ImVec2(display.x, display.y - barHeight)}
-                 : imshell::ContentRect();
+    const bool ownBar = headless || TARGET_OS_IPHONE;
+    const imshell::Rect area = headless ? imshell::Rect{ImVec2(0, 0), display} : imshell::ContentRect();
+    const imshell::Rect content = ownBar ? imshell::Rect{ImVec2(area.pos.x, area.pos.y + barHeight), ImVec2(area.size.x, area.size.y - barHeight)}
+                                         : area;
     const bool narrow = content.size.x < 720; // one pane at a time
-    imshell::TitleBar bar{ImVec2(0, 0), ImVec2(display.x, barHeight), 78, 0};
-    if (headless) {
+    imshell::TitleBar bar{area.pos, ImVec2(area.size.x, barHeight), headless ? 78.0f : 12.0f, 0};
+    if (ownBar) {
         ImGui::SetNextWindowPos(bar.pos);
         ImGui::SetNextWindowSize(bar.size);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, (barHeight - ImGui::GetFrameHeight()) * 0.5f));
@@ -998,7 +1000,7 @@ void App::frame() {
     } else {
         ImGui::TextColored(colors.subtext0, "ImCode");
     }
-    if (headless) {
+    if (ownBar) {
         ImGui::End();
     } else {
         imshell::EndTitleBar();

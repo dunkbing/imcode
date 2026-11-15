@@ -14,6 +14,7 @@
 #include <cstring>
 #include <format>
 #include <set>
+#include "platform.hpp"
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -606,36 +607,59 @@ void App::onboarding() {
     ImGui::PushFont(nullptr, 24.0f);
     ImGui::TextUnformatted("Welcome to ImCode");
     ImGui::PopFont();
-    ImGui::TextColored(colors.subtext0, "Setting up %s.", hostName.c_str());
+    // the phone runs no agent and keeps no project: it reaches the agents of other machines over ssh
+    constexpr bool remoteOnly = TARGET_OS_IPHONE;
+    if (remoteOnly) {
+        wrapped(colors.subtext0, "Your agents run on your own computers. ImCode reaches them over ssh.");
+    } else {
+        ImGui::TextColored(colors.subtext0, "Setting up %s.", hostName.c_str());
+    }
     ImGui::Dummy(ImVec2(0, Theme::Spacing::XL));
-
-    beginSection("Agents", narrow);
-    agentRows(narrow);
-    endSection();
 
     // folders and conversations the agents' own clis left here
     std::set<std::string> folders;
-    for (const auto& found : scan.history) {
-        folders.insert(found.cwd);
-    }
-    beginSection("Projects", narrow);
-    if (folders.empty()) {
-        ImGui::TextColored(colors.subtext0, "%s",
-                           scanned ? "No earlier agent sessions found on this machine."
-                                   : "Looking for earlier sessions");
+    if (remoteOnly) {
+        beginSection("Machines", narrow);
+        if (data.machines.empty()) {
+            wrapped(colors.subtext0, "None yet. Add the computer your agents run on.");
+        }
+        for (const auto& host : data.machines) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(colors.overlay1, ICON_FA_SERVER);
+            ImGui::SameLine(0, 12);
+            ImGui::TextUnformatted(host.c_str());
+        }
+        if (imshell::Button("Add a machine", imshell::ButtonVariant::Secondary)) {
+            machineAdding = machineFocus = true;
+        }
+        endSection();
     } else {
-        ImGui::Checkbox((std::format("Import {} projects", folders.size()) +
-                         (narrow ? "" : " and their threads"))
-                            .c_str(),
-                        &importHistory);
-        wrapped(colors.subtext0, narrow ? "And their threads, from your Claude Code and Codex history"
-                                        : "From your Claude Code and Codex history");
-    }
-    endSection();
+        beginSection("Agents", narrow);
+        agentRows(narrow);
+        endSection();
 
-    beginSection("Phone", narrow);
-    wrapped(colors.subtext0, ICON_FA_MOBILE_SCREEN "  Use imcode on your phone: not yet");
-    endSection();
+        for (const auto& found : scan.history) {
+            folders.insert(found.cwd);
+        }
+        beginSection("Projects", narrow);
+        if (folders.empty()) {
+            ImGui::TextColored(colors.subtext0, "%s",
+                               scanned ? "No earlier agent sessions found on this machine."
+                                       : "Looking for earlier sessions");
+        } else {
+            ImGui::Checkbox((std::format("Import {} projects", folders.size()) +
+                             (narrow ? "" : " and their threads"))
+                                .c_str(),
+                            &importHistory);
+            wrapped(colors.subtext0, narrow ? "And their threads, from your Claude Code and Codex history"
+                                            : "From your Claude Code and Codex history");
+        }
+        endSection();
+
+        beginSection("Phone", narrow);
+        wrapped(colors.subtext0, ICON_FA_MOBILE_SCREEN "  Use imcode on your phone: not yet");
+        endSection();
+    }
     ImGui::Separator();
     ImGui::Dummy(ImVec2(0, Theme::Spacing::L));
 
@@ -644,7 +668,7 @@ void App::onboarding() {
         import ? std::format("Import {} projects and start", folders.size()) : "Start";
     const float buttonWidth = ImGui::CalcTextSize(label.c_str()).x + 2 * Theme::Spacing::XL;
     ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - buttonWidth);
-    ImGui::BeginDisabled(!scanned || !installing.empty());
+    ImGui::BeginDisabled(remoteOnly ? data.machines.empty() : (!scanned || !installing.empty()));
     if (imshell::Button(label.c_str(), imshell::ButtonVariant::Primary, ImVec2(buttonWidth, 0))) {
         for (const auto& found : import ? scan.history : std::vector<History::Found>{}) {
             const bool have = std::ranges::any_of(data.threads, [&](const auto& t) {
@@ -663,8 +687,8 @@ void App::onboarding() {
         data.onboarded = true;
         save();
         project = data.projects.empty() ? -1 : 0;
-        if (project >= 0 && !data.agents.empty()) {
-            newThread(project, data.agents.front());
+        if (project >= 0 && (remoteOnly || !data.agents.empty())) {
+            newThread(project, remoteOnly ? "" : data.agents.front()); // "": the first agent offered
         }
     }
     ImGui::EndDisabled();

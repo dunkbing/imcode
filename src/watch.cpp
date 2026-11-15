@@ -6,7 +6,7 @@
 #include <string_view>
 #include <utility>
 
-#include <TargetConditionals.h>
+#include "platform.hpp"
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
 #include <CoreServices/CoreServices.h>
 #include <climits>
