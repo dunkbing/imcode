@@ -853,11 +853,22 @@ void App::composer(Thread& t, float width) {
     const acp::ConfigOption* model = optionOf(t, "model");
     const acp::ConfigOption* effort = optionOf(t, "thought_level");
     std::string label = model ? currentName(model) : def ? def->name : t.agentId;
-    if (effort) {
-        label += "  " + currentName(effort);
-    }
     // the model button: its padding, the agent's mark, a gap, the label
     constexpr float chipPad = 7, chipIcon = 16, chipGap = 6;
+    // what the row leaves for the label: the send button and a mode icon keep their place. a long
+    // one drops the effort first, then loses its end
+    const float fit = ImGui::GetWindowContentRegionMax().x - ImGui::GetCursorPosX() - button -
+                      2 * ImGui::GetStyle().ItemSpacing.x - 36 - (2 * chipPad + chipIcon + chipGap);
+    const std::string effortName = effort ? "  " + currentName(effort) : "";
+    label += ImGui::CalcTextSize((label + effortName).c_str()).x <= fit ? effortName : "";
+    if (ImGui::CalcTextSize(label.c_str()).x > fit) {
+        while (!label.empty() && ImGui::CalcTextSize((label + "...").c_str()).x > fit) {
+            do {
+                label.pop_back();
+            } while (!label.empty() && (label.back() & 0xC0) == 0x80); // a whole character
+        }
+        label += "...";
+    }
     const float labelWidth = ImGui::CalcTextSize(label.c_str()).x + 2 * chipPad + chipIcon + chipGap;
     // the permission mode, beside the picker: it decides what the agent may do unasked.
     // the ones that let it do anything stand out
