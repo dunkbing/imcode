@@ -33,7 +33,7 @@ if(APPLE)
         URL_HASH SHA256=2c32b7409b2b6c2ef6cfd606526de357762ad458bdc27134ad074e86506a8bc2)
     FetchContent_MakeAvailable(ghostty_vt)
     # the slice of the platform being built
-    if(IOS AND CMAKE_OSX_SYSROOT MATCHES "iphoneos")
+    if(IOS AND NOT CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
         set(GHOSTTY_SLICE ios-arm64)
     elseif(IOS)
         set(GHOSTTY_SLICE ios-arm64-simulator)
