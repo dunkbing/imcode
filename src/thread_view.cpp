@@ -859,8 +859,12 @@ void App::composer(Thread& t, float width) {
     // one drops the effort first, then loses its end
     const float fit = ImGui::GetWindowContentRegionMax().x - ImGui::GetCursorPosX() - button -
                       2 * ImGui::GetStyle().ItemSpacing.x - 36 - (2 * chipPad + chipIcon + chipGap);
-    const std::string effortName = effort ? "  " + currentName(effort) : "";
-    label += ImGui::CalcTextSize((label + effortName).c_str()).x <= fit ? effortName : "";
+    // the effort is a smaller, quieter word after the model
+    const float effortSize = ImGui::GetFontSize() * 0.8f;
+    constexpr float effortGap = 8;
+    const std::string effortName = effort ? currentName(effort) : "";
+    const float effortWidth = effortName.empty() ? 0 : ImGui::GetFont()->CalcTextSizeA(effortSize, FLT_MAX, 0, effortName.c_str()).x;
+    const bool showEffort = !effortName.empty() && ImGui::CalcTextSize(label.c_str()).x + effortGap + effortWidth <= fit;
     if (ImGui::CalcTextSize(label.c_str()).x > fit) {
         while (!label.empty() && ImGui::CalcTextSize((label + "...").c_str()).x > fit) {
             do {
@@ -869,7 +873,8 @@ void App::composer(Thread& t, float width) {
         }
         label += "...";
     }
-    const float labelWidth = ImGui::CalcTextSize(label.c_str()).x + 2 * chipPad + chipIcon + chipGap;
+    const float modelWidth = ImGui::CalcTextSize(label.c_str()).x;
+    const float labelWidth = modelWidth + (showEffort ? effortGap + effortWidth : 0) + 2 * chipPad + chipIcon + chipGap;
     // the permission mode, beside the picker: it decides what the agent may do unasked.
     // the ones that let it do anything stand out
     const acp::ConfigOption* mode = optionOf(t, "mode");
@@ -940,6 +945,12 @@ void App::composer(Thread& t, float width) {
         agentIconAt(t.agentId, ImVec2(at.x + chipPad, std::floor(at.y + (button - chipIcon) * 0.5f)), chipIcon);
         draw->AddText(ImVec2(at.x + chipPad + chipIcon + chipGap, at.y + (button - ImGui::GetTextLineHeight()) * 0.5f),
                       ImGui::GetColorU32(lit ? colors.text : colors.subtext1), label.c_str());
+        if (showEffort) {
+            draw->AddText(ImGui::GetFont(), effortSize,
+                          ImVec2(at.x + chipPad + chipIcon + chipGap + modelWidth + effortGap,
+                                 at.y + (button - effortSize) * 0.5f),
+                          ImGui::GetColorU32(colors.overlay1), effortName.c_str());
+        }
         if (clicked) {
             t.wake(); // the models and modes come from the agent
             ImGui::OpenPopup("models");
