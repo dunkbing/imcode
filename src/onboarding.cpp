@@ -634,17 +634,32 @@ void App::settingsDraw() {
     static constexpr Page pages[] = {{ICON_FA_PALETTE, "Appearance"}, {ICON_FA_ROBOT, "Agents"}, {ICON_FA_SERVER, "Machines"},
                                      {ICON_FA_BELL, "Alerts"},        {ICON_FA_CIRCLE_INFO, "About"}};
     if (narrow) {
+        // five equal cells, each icon centred; a plain button, since a selectable would close the dialog
+        const float cell = ImGui::GetContentRegionAvail().x / 5, height = button + 8;
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        ImDrawList* draw = ImGui::GetWindowDrawList();
         for (int i = 0; i < 5; ++i) {
-            if (i > 0) {
-                ImGui::SameLine();
-            }
-            if (ImGui::Selectable((std::string(pages[i].icon) + "##page" + std::to_string(i)).c_str(), settingsTab == i, 0, ImVec2(34, 0))) {
+            ImGui::SetCursorScreenPos(ImVec2(origin.x + i * cell, origin.y));
+            ImGui::PushID(i);
+            if (ImGui::InvisibleButton("##tab", ImVec2(cell, height))) {
                 settingsTab = i;
             }
-            if (ImGui::IsItemHovered()) {
+            const bool on = settingsTab == i, hot = ImGui::IsItemHovered();
+            const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+            if (on || hot) {
+                draw->AddRectFilled(ImVec2(min.x + 3, min.y), ImVec2(max.x - 3, max.y),
+                                    ImGui::GetColorU32(on ? colors.surface1 : colors.surface0), Round::Row);
+            }
+            const ImVec2 size = ImGui::CalcTextSize(pages[i].icon);
+            draw->AddText(ImVec2(min.x + (cell - size.x) * 0.5f, min.y + (height - size.y) * 0.5f),
+                          ImGui::GetColorU32(on ? colors.text : colors.overlay1), pages[i].icon);
+            if (hot) {
                 tip("%s", pages[i].name);
             }
+            ImGui::PopID();
         }
+        ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + height + Theme::Spacing::S));
+        ImGui::Dummy(ImVec2(0, 0));
     }
     // the list at the left and the page beside it, with a divider between that does not move
     const auto navRows = [&] {
