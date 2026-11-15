@@ -960,6 +960,9 @@ void App::frame() {
     const imshell::Rect content = ownBar ? imshell::Rect{ImVec2(area.pos.x, area.pos.y + barHeight), ImVec2(area.size.x, area.size.y - barHeight)}
                                          : area;
     const bool narrow = content.size.x < 720; // one pane at a time
+    if (TARGET_OS_IPHONE) { // the strips by the status bar and home indicator are the clear colour, the window background
+        ImGui::GetStyle().Colors[ImGuiCol_WindowBg] = narrow && data.onboarded && (sidebarOpen || current < 0) ? colors.mantle : imshell::CurrentTheme().background;
+    }
     imshell::TitleBar bar{area.pos, ImVec2(area.size.x, barHeight), headless ? 78.0f : 12.0f, 0};
     if (ownBar) {
         ImGui::SetNextWindowPos(bar.pos);
@@ -1069,9 +1072,6 @@ void App::frame() {
         onboarding();
     } else {
         const bool list = !narrow || sidebarOpen || current < 0;
-        if (TARGET_OS_IPHONE && narrow && list) { // the strips by the status bar and the home indicator take the list's colour
-            ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), display, ImGui::GetColorU32(colors.mantle));
-        }
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() - kPanelTopShift);
         crumb.on = false;
         bool resized = false; // a panel was dragged to a new size: saved when let go
