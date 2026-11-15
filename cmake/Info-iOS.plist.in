@@ -27,6 +27,27 @@
     <!-- standard encryption only (ssh, tls): exempt from export documentation -->
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>
+    <!-- the icon files and Assets.car come from assets/ios/Assets.xcassets, compiled by actool after the build -->
+    <key>CFBundleIcons</key>
+    <dict>
+        <key>CFBundlePrimaryIcon</key>
+        <dict>
+            <key>CFBundleIconFiles</key>
+            <array><string>AppIcon60x60</string></array>
+            <key>CFBundleIconName</key>
+            <string>AppIcon</string>
+        </dict>
+    </dict>
+    <key>CFBundleIcons~ipad</key>
+    <dict>
+        <key>CFBundlePrimaryIcon</key>
+        <dict>
+            <key>CFBundleIconFiles</key>
+            <array><string>AppIcon60x60</string><string>AppIcon76x76</string></array>
+            <key>CFBundleIconName</key>
+            <string>AppIcon</string>
+        </dict>
+    </dict>
     <key>UIRequiredDeviceCapabilities</key>
     <array><string>arm64</string></array>
     <key>UIDeviceFamily</key>

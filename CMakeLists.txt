@@ -153,6 +153,18 @@ target_link_libraries(imcode PRIVATE imshell::imshell imshell::components imshel
 if(IOS) # imshell_app writes no ios plist
     configure_file(cmake/Info-iOS.plist.in ${CMAKE_BINARY_DIR}/Info-iOS.plist @ONLY)
     set_target_properties(imcode PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_BINARY_DIR}/Info-iOS.plist)
+    # the app icon: Ninja does not compile asset catalogs, so actool runs after the link. it writes
+    # the icon files and Assets.car into the bundle; the plist keys that name them are in the template
+    set(IMCODE_ACTOOL_PLATFORM iphoneos)
+    if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
+        set(IMCODE_ACTOOL_PLATFORM iphonesimulator)
+    endif()
+    add_custom_command(TARGET imcode POST_BUILD
+        COMMAND xcrun actool ${CMAKE_CURRENT_SOURCE_DIR}/assets/ios/Assets.xcassets --compile $<TARGET_BUNDLE_DIR:imcode>
+                --platform ${IMCODE_ACTOOL_PLATFORM} --minimum-deployment-target 17.0 --app-icon AppIcon
+                --output-partial-info-plist ${CMAKE_BINARY_DIR}/icon-info.plist --target-device iphone --target-device ipad
+                > ${CMAKE_BINARY_DIR}/actool.log
+        VERBATIM)
 endif()
 
 # ctest: configure with -DIMCODE_BUILD_TESTS=ON (turns on the echo agent it talks to)
