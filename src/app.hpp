@@ -110,6 +110,10 @@ struct App : imshell::Delegate {
     std::string machineError, machineSecret; // the add dialog: what failed, and a password it may ask for
     bool machineAskSecret = false;
     bool machineRetry = false;       // a key was imported: connect again
+    bool keySheet = false;           // the new-key sheet is up over the add dialog
+    bool keyShow = false;            // ... its passphrase shown
+    std::string keyLabel, keyPass, keyError;
+    void keySheetDraw();
     bool machineRemember = true;     // keep the passphrase that unlocked a key
     std::string machineKey;          // the imported key chosen for this machine; empty = any
     void machineKeep(const std::string& name, std::string pem); // imports a key, then connects again

@@ -5,6 +5,9 @@
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 
+extern "C" int _libssh2_bcrypt_pbkdf(const char* pass, size_t passlen, const uint8_t* salt, size_t saltlen,
+                                  uint8_t* key, size_t keylen, unsigned int rounds); // libssh2's own
+
 namespace Ssh {
     namespace {
         void putU32(std::string& s, uint32_t v) {
@@ -26,7 +29,7 @@ namespace Ssh {
         }
     } // namespace
 
-    bool makeKey(std::string& privateKey, std::string& publicKey, std::string& error) {
+    bool makeKey(std::string& privateKey, std::string& publicKey, std::string& error, const std::string& passphrase) {
         EVP_PKEY* pkey = nullptr;
         EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_ED25519, nullptr);
         const bool made = ctx && EVP_PKEY_keygen_init(ctx) > 0 && EVP_PKEY_keygen(ctx, &pkey) > 0;
@@ -44,7 +47,7 @@ namespace Ssh {
         std::string secret(reinterpret_cast<char*>(priv), privLen);
         OPENSSL_cleanse(priv, sizeof priv);
 
-        // the openssh key format, unencrypted: https://github.com/openssh/openssh-portable PROTOCOL.key
+        // the openssh key format: https://github.com/openssh/openssh-portable PROTOCOL.key
         std::string blob;
         putString(blob, "ssh-ed25519");
         putString(blob, pubBytes);
@@ -57,14 +60,43 @@ namespace Ssh {
         putString(section, pubBytes);
         putString(section, secret + pubBytes);
         putString(section, "imcode");
-        for (char pad = 1; section.size() % 8 != 0; ++pad) {
+        const bool locked = !passphrase.empty();
+        const size_t block = locked ? 16 : 8; // aes blocks are 16 bytes
+        for (char pad = 1; section.size() % block != 0; ++pad) {
             section += pad;
         }
         OPENSSL_cleanse(secret.data(), secret.size());
         std::string body = std::string("openssh-key-v1") + '\0';
-        putString(body, "none"); // cipher
-        putString(body, "none"); // kdf
-        putString(body, "");
+        std::string kdfOptions;
+        if (locked) {
+            constexpr unsigned rounds = 16;
+            uint8_t salt[16], derived[48]; // 32 key bytes and 16 for the counter
+            RAND_bytes(salt, sizeof salt);
+            if (_libssh2_bcrypt_pbkdf(passphrase.data(), passphrase.size(), salt, sizeof salt, derived, sizeof derived,
+                                      rounds) != 0) {
+                error = "Could not lock the key with that passphrase.";
+                return false;
+            }
+            putString(kdfOptions, std::string(reinterpret_cast<char*>(salt), sizeof salt));
+            putU32(kdfOptions, rounds);
+            EVP_CIPHER_CTX* cipher = EVP_CIPHER_CTX_new();
+            std::string sealed(section.size(), '\0');
+            int n = 0;
+            const bool done = EVP_EncryptInit_ex(cipher, EVP_aes_256_ctr(), nullptr, derived, derived + 32) == 1 &&
+                              EVP_EncryptUpdate(cipher, reinterpret_cast<unsigned char*>(sealed.data()), &n,
+                                                reinterpret_cast<const unsigned char*>(section.data()),
+                                                static_cast<int>(section.size())) == 1;
+            EVP_CIPHER_CTX_free(cipher);
+            OPENSSL_cleanse(derived, sizeof derived);
+            if (!done) {
+                error = "Could not lock the key with that passphrase.";
+                return false;
+            }
+            section = sealed;
+        }
+        putString(body, locked ? "aes256-ctr" : "none"); // cipher
+        putString(body, locked ? "bcrypt" : "none"); // kdf
+        putString(body, kdfOptions);
         putU32(body, 1);
         putString(body, blob);
         putString(body, section);

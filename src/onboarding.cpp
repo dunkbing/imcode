@@ -7,6 +7,7 @@
 #include "home.hpp"
 #include "imshell/image.hpp"
 #include "imshell/resizable.hpp"
+#include "imshell/toggle_button.hpp"
 #include "colors.hpp"
 #include "imshell/updater.hpp"
 #include "trace.hpp"
@@ -211,6 +212,7 @@ bool App::machineDialog(bool inSettings) {
     ImGui::PopStyleVar(3);
     ImGui::PopStyleColor(2);
     if (adding) {
+        const bool sheetOpen = keySheet; // its own escape and clicks must not close this dialog
         const bool done = std::exchange(machineDone, false) || (machineScanning && !hostImport.op.isRunning());
         if (done) {
             machineScanning = false;
@@ -387,18 +389,17 @@ bool App::machineDialog(bool inSettings) {
             }
             ImGui::SameLine(0, 8);
             if (imshell::Button("Generate", imshell::ButtonVariant::Secondary, third)) {
-                std::string name = "imcode key", error;
-                for (int n = 2; std::ranges::find(machineKeys, name) != machineKeys.end(); ++n) {
-                    name = "imcode key " + std::to_string(n);
+                for (int n = 1;; ++n) {
+                    keyLabel = std::format("ED25519-{:02}", n);
+                    if (std::ranges::find(machineKeys, keyLabel) == machineKeys.end()) {
+                        break;
+                    }
                 }
-                if (const std::string pub = Ssh::generateKey(name, error); pub.empty()) {
-                    machineError = error;
-                } else {
-                    machineError.clear();
-                    ImGui::SetClipboardText(pub.c_str());
-                    machineNotice = "New key made. Its public key is copied: add it to ~/.ssh/authorized_keys on the machine, then tap Add.";
-                    machineKeysStale = true;
-                }
+                keyPass.clear();
+                keyShow = false;
+                keyError.clear();
+                keySheet = true;
+                ImGui::OpenPopup("##keySheet");
             }
             ImGui::Checkbox("Remember passphrases", &machineRemember);
             if (!machineNotice.empty()) {
@@ -406,6 +407,7 @@ bool App::machineDialog(bool inSettings) {
                 ImGui::TextWrapped("%s", machineNotice.c_str());
                 ImGui::PopStyleColor();
             }
+            keySheetDraw();
         }
         if (std::exchange(machineRetry, false)) {
             enter = true;
@@ -422,9 +424,9 @@ bool App::machineDialog(bool inSettings) {
             ImGui::TextWrapped("%s", machineError.c_str());
             ImGui::PopStyleColor();
         }
-        if (done || ImGui::IsKeyPressed(ImGuiKey_Escape) ||
+        if (done || (!sheetOpen && (ImGui::IsKeyPressed(ImGuiKey_Escape) ||
             (ImGui::IsMouseClicked(0) && !ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows |
-                                                                 ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))) {
+                                                                 ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))))) {
             if (!done) {
                 machineTrying.clear(); // abandoned: a late answer is dropped
                 machineScanning = false;
@@ -434,6 +436,87 @@ bool App::machineDialog(bool inSettings) {
         ImGui::EndPopup();
     }
     return adding;
+}
+
+// the sheet that makes a key: a label, the type and an optional passphrase; Save makes it
+void App::keySheetDraw() {
+    const Colors colors = themeColors();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(520.0f, vp->WorkSize.x - 16), 0));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, colors.mantle);
+    ImGui::PushStyleColor(ImGuiCol_Border, colors.overlay0);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, Round::Dialog);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16, 14));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1);
+    const bool open = ImGui::BeginPopupModal("##keySheet", nullptr,
+                                             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::PopStyleVar(3);
+    ImGui::PopStyleColor(2);
+    if (!open) {
+        keySheet = false;
+        return;
+    }
+    const float x0 = ImGui::GetCursorPosX();
+    const float width = ImGui::GetContentRegionAvail().x;
+    bool save = false, cancel = false;
+    cancel = imshell::Button("Cancel", imshell::ButtonVariant::Ghost);
+    ImGui::SameLine(x0 + (width - ImGui::CalcTextSize("Generate Key").x) / 2);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Generate Key");
+    ImGui::SameLine(x0 + width - 64);
+    save = imshell::Button("Save", imshell::ButtonVariant::Primary, ImVec2(64, 0));
+    ImGui::Dummy(ImVec2(0, Theme::Spacing::M));
+
+    ui::BeginCard("##keyFields");
+    ui::TextField("Label", keyLabel, {.error = keyError.empty() ? nullptr : keyError.c_str()});
+    ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
+    ImGui::TextColored(colors.overlay1, "Type");
+    ImGui::TextUnformatted("ED25519");
+    ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
+    ui::TextField("Passphrase", keyPass,
+                  {.placeholder = "Optional",
+                   .hint = "Locks the key (bcrypt, 16 rounds, AES-256). Leave it empty for none.",
+                   .password = !keyShow});
+    ImGui::Checkbox("Show", &keyShow);
+    ui::EndCard();
+
+    ImGui::Dummy(ImVec2(0, Theme::Spacing::M));
+    ui::BeginCard("##keySave");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Save passphrase");
+    ImGui::SameLine(ImGui::GetContentRegionMax().x - 48);
+    imshell::ToggleButton("##savePass", &machineRemember);
+    ImGui::PushStyleColor(ImGuiCol_Text, colors.overlay1);
+    ImGui::TextWrapped("Keeps the passphrase in the Keychain, so signing in does not ask for it. "
+                       "Off: you type it each time.");
+    ImGui::PopStyleColor();
+    ui::EndCard();
+
+    if (save) {
+        std::string error;
+        std::string pub;
+        if (keyLabel.empty()) {
+            keyError = "Give the key a label.";
+        } else if (std::ranges::find(machineKeys, keyLabel) != machineKeys.end()) {
+            keyError = "A key with that label already exists.";
+        } else if (pub = Ssh::generateKey(keyLabel, error, keyPass, machineRemember); pub.empty()) {
+            keyError = error;
+        } else {
+            ImGui::SetClipboardText(pub.c_str());
+            machineError.clear();
+            machineNotice = "New key made. Its public key is copied: add it to ~/.ssh/authorized_keys on the machine, then tap Add.";
+            machineKeysStale = true;
+            cancel = true;
+        }
+    }
+    if (cancel || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        keySheet = false;
+        keyPass.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
 }
 
 // keeps a picked or pasted private key; a host already typed is tried again with it

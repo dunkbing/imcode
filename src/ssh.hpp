@@ -77,9 +77,13 @@ namespace Ssh {
 
     // a new ed25519 key pair: the private key in openssh's text format and the public key as
     // one authorized_keys line. nothing is stored
-    bool makeKey(std::string& privateKey, std::string& publicKey, std::string& error);
+    // a passphrase encrypts the private key as openssh does (bcrypt rounds, aes256-ctr)
+    bool makeKey(std::string& privateKey, std::string& publicKey, std::string& error,
+                 const std::string& passphrase = "");
     // makeKey, kept under name; returns the public key line, empty with the reason in error
-    std::string generateKey(const std::string& name, std::string& error);
+    // keepPassphrase also puts the passphrase in the keychain, as a typed one that worked is
+    std::string generateKey(const std::string& name, std::string& error, const std::string& passphrase = "",
+                            bool keepPassphrase = false);
     // the public key line of a generated key; empty for one that was imported
     std::string publicKey(const std::string& name);
 

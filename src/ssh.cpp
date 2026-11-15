@@ -1018,10 +1018,14 @@ namespace Ssh {
         gRemember = on;
     }
 
-    std::string generateKey(const std::string& name, std::string& error) {
+    std::string generateKey(const std::string& name, std::string& error, const std::string& passphrase,
+                            bool keepPassphrase) {
         std::string priv, pub;
-        if (!makeKey(priv, pub, error) || !importKey(name, priv, error)) {
+        if (!makeKey(priv, pub, error, passphrase) || !importKey(name, priv, error)) {
             return "";
+        }
+        if (keepPassphrase && !passphrase.empty()) {
+            Keychain::write(kPassService, name, passphrase);
         }
         Keychain::write(kPubService, name, pub);
         return pub;
