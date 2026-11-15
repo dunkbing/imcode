@@ -333,7 +333,7 @@ void App::sidebar() {
         tip(pickOp.isRunning() ? "Connecting..." : "Working machine");
     }
     ImGui::SetNextWindowPos(ImVec2(machineMin.x, machineMin.y - 6), ImGuiCond_Always, ImVec2(0, 1));
-    ImGui::SetNextWindowSize(ImVec2(260, 0));
+    ImGui::SetNextWindowSize(ImVec2(TARGET_OS_IPHONE ? std::min(320.0f, ImGui::GetIO().DisplaySize.x - 16) : 260.0f, 0));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, colors.mantle);
     ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, Round::Dialog);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8, 8));
@@ -341,6 +341,9 @@ void App::sidebar() {
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor();
     if (choosing) {
+        if (TARGET_OS_IPHONE) {
+            ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.2f); // a larger list for a finger
+        }
         const float line = ImGui::GetTextLineHeight();
         // one row: a server icon, the name, a dot while connected, a check on the working one
         auto row = [&](const std::string& id, const char* icon, const std::string& name, bool chosen, int dot) {
@@ -384,6 +387,9 @@ void App::sidebar() {
             machineTrying.clear();
             machineInput[0] = 0;
             ImGui::CloseCurrentPopup();
+        }
+        if (TARGET_OS_IPHONE) {
+            ImGui::PopFont();
         }
         ImGui::EndPopup();
     }
