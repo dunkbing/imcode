@@ -161,19 +161,17 @@ void App::setup() {
     static const ImWchar iconRanges[] = {ICON_MIN_FA, ICON_MAX_16_FA, 0};
     const EmbeddedFont* text = findEmbeddedFont("JetBrainsMono-Medium");
     const EmbeddedFont* icons = findEmbeddedFont("fa-solid-900");
+    ImFont* base = nullptr;
     if (text && icons) {
-        imshell::AddFont({{text->data, text->size}, {icons->data, icons->size, iconRanges, true}},
+        base = imshell::AddFont({{text->data, text->size}, {icons->data, icons->size, iconRanges, true}},
                         15.0f);
     }
 #if TARGET_OS_IPHONE
-    // the thread list reads as a phone app: a proportional face, code and terminals stay mono
-    if (icons) {
-        const EmbeddedFont* sans = findEmbeddedFont("Inter-Medium");
-        const EmbeddedFont* sansBold = findEmbeddedFont("Inter-SemiBold");
-        if (sans && sansBold) {
-            phoneFont = imshell::AddFont({{sans->data, sans->size}, {icons->data, icons->size, iconRanges, true}}, 16.0f);
-            phoneBold = imshell::AddFont({{sansBold->data, sansBold->size}, {icons->data, icons->size, iconRanges, true}}, 16.0f, false, false);
-        }
+    // the phone list keeps the desktop face; its large title is the bold weight
+    const EmbeddedFont* bold = findEmbeddedFont("JetBrainsMono-Bold");
+    if (base && bold && icons) {
+        phoneFont = base;
+        phoneBold = imshell::AddFont({{bold->data, bold->size}, {icons->data, icons->size, iconRanges, true}}, 15.0f, false, false);
     }
 #endif
     // replies: our fonts, our colours for code, icon glyphs on the copy button
