@@ -109,6 +109,9 @@ struct App : imshell::Delegate {
     char machineInput[256] = "";
     std::string machineError, machineSecret; // the add dialog: what failed, and a password it may ask for
     bool machineAskSecret = false;
+    bool machineRetry = false;       // a key was imported: connect again
+    bool machineKeysStale = true;    // reread the keychain's key names
+    std::vector<std::string> machineKeys;
     std::string pickError; // the machine picked in the sidebar could not be reached
     bool machineDialog(bool inSettings);
     // the first time a machine is reached: its earlier agent sessions, offered as projects and threads

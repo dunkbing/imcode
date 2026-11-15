@@ -3,6 +3,8 @@
 #include "imshell/button.hpp"
 #include "imshell/components.hpp"
 #include "imshell/embedded.hpp"
+#include "imshell/file_dialog.hpp"
+#include "home.hpp"
 #include "imshell/image.hpp"
 #include "imshell/resizable.hpp"
 #include "colors.hpp"
@@ -12,7 +14,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <set>
 #include "platform.hpp"
 #ifndef _WIN32
@@ -302,6 +306,51 @@ bool App::machineDialog(bool inSettings) {
             }
             enter |= ui::TextField("Password or key passphrase", machineSecret,
                                    {.password = true, .flags = ImGuiInputTextFlags_EnterReturnsTrue});
+        }
+        if (TARGET_OS_IPHONE) { // phones have no ~/.ssh: keys come from the files app
+            if (std::exchange(machineKeysStale, false)) {
+                machineKeys = Ssh::keyNames();
+            }
+            ImGui::Dummy(ImVec2(0, Theme::Spacing::M));
+            ImGui::TextColored(colors.overlay1, "Keys");
+            for (const std::string& key : machineKeys) {
+                ImGui::PushID(key.c_str());
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextColored(colors.overlay1, ICON_FA_KEY);
+                ImGui::SameLine(0, 10);
+                ImGui::TextUnformatted(key.c_str());
+                ImGui::SameLine(ImGui::GetContentRegionMax().x - 80);
+                if (imshell::Button("Remove", imshell::ButtonVariant::Secondary, ImVec2(80, 0))) {
+                    Ssh::removeKey(key);
+                    machineKeysStale = true;
+                }
+                ImGui::PopID();
+            }
+            if (imshell::Button("Import a key", imshell::ButtonVariant::Secondary)) {
+                std::error_code ec;
+                const std::string tmp = std::string(homeEnv() ? homeEnv() : "") + "/tmp";
+                std::filesystem::create_directories(tmp, ec);
+                // the picker copies the file here; its text goes to the keychain and the copy is deleted
+                imshell::OpenFileDialog({}, [this](const std::string& path) {
+                    std::ifstream in(path, std::ios::binary);
+                    std::string pem(std::istreambuf_iterator<char>(in), {});
+                    std::error_code rm;
+                    std::filesystem::remove(path, rm);
+                    std::string error;
+                    if (pem.size() > 64 * 1024) {
+                        machineError = "That file is too big to be a key.";
+                    } else if (Ssh::importKey(std::filesystem::path(path).filename().string(), pem, error)) {
+                        machineError.clear();
+                        machineKeysStale = true;
+                        machineRetry = machineInput[0] != '\0';
+                    } else {
+                        machineError = error;
+                    }
+                }, tmp);
+            }
+        }
+        if (std::exchange(machineRetry, false)) {
+            enter = true;
         }
         if (enter) {
             add(machineInput, Ssh::destination(machineInput));

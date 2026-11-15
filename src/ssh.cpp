@@ -90,6 +90,8 @@ namespace Ssh {
     };
 
     namespace {
+        constexpr const char* kKeyService = "imcode.ssh.key";
+        constexpr const char* kKeyIndex = "imcode.ssh.keys"; // service of the entry that lists the names
         using Clock = std::chrono::steady_clock;
 
         std::string home() {
@@ -344,6 +346,14 @@ namespace Ssh {
                                                            key.c_str(),
                                                            secret.empty() ? nullptr : secret.c_str());
                 }
+            }
+            for (const auto& name : keyNames()) {
+                if (libssh2_userauth_authenticated(session)) {
+                    break;
+                }
+                const std::string pem = Keychain::read(kKeyService, name);
+                libssh2_userauth_publickey_frommemory(session, t.user.c_str(), userLen, nullptr, 0, pem.data(),
+                                                      pem.size(), secret.empty() ? nullptr : secret.c_str());
             }
             if (!secret.empty() && !libssh2_userauth_authenticated(session)) {
                 if (offered.find("password") != std::string::npos) {
@@ -916,6 +926,51 @@ namespace Ssh {
             out.push_back(entry.alias);
         }
         return out;
+    }
+
+    std::vector<std::string> keyNames() {
+        std::vector<std::string> out;
+        const std::string index = Keychain::read(kKeyIndex, "index");
+        for (size_t at = 0; at < index.size();) {
+            const size_t end = std::min(index.find('\n', at), index.size());
+            if (end > at) {
+                out.push_back(index.substr(at, end - at));
+            }
+            at = end + 1;
+        }
+        return out;
+    }
+
+    static void saveIndex(const std::vector<std::string>& names) {
+        std::string index;
+        for (const auto& name : names) {
+            index += name + '\n';
+        }
+        Keychain::write(kKeyIndex, "index", index);
+    }
+
+    bool importKey(const std::string& name, const std::string& pem, std::string& error) {
+        if (pem.find("PRIVATE KEY") == std::string::npos) {
+            error = "That is not a private key (a .pub file is only the public half).";
+            return false;
+        }
+        if (!Keychain::write(kKeyService, name, pem)) {
+            error = "The keychain would not keep the key.";
+            return false;
+        }
+        auto names = keyNames();
+        if (std::ranges::find(names, name) == names.end()) {
+            names.push_back(name);
+            saveIndex(names);
+        }
+        return true;
+    }
+
+    void removeKey(const std::string& name) {
+        Keychain::remove(kKeyService, name);
+        auto names = keyNames();
+        std::erase(names, name);
+        saveIndex(names);
     }
 
 } // namespace Ssh

@@ -64,4 +64,11 @@ namespace Ssh {
     // Host names of ~/.ssh/config
     std::vector<std::string> configHosts();
 
+    // private keys kept in the system keychain, for phones that have no ~/.ssh: tried after the
+    // default keys, with the typed secret as their passphrase
+    std::vector<std::string> keyNames();
+    // keeps a private key's text under name; false with the reason in error when it is not one
+    bool importKey(const std::string& name, const std::string& pem, std::string& error);
+    void removeKey(const std::string& name);
+
 } // namespace Ssh
