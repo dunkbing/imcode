@@ -18,6 +18,9 @@ find_package(libgit2 CONFIG REQUIRED)
 list(APPEND IMCODE_SSH libgit2::libgit2package)
 if(APPLE) # the keychain, for ssh passwords and passphrases
     list(APPEND IMCODE_SSH "-framework Security" "-framework CoreFoundation")
+    if(IOS) # libgit2 and httplib resolve hosts through CFNetwork; the png and image code draws with CoreGraphics
+        list(APPEND IMCODE_SSH "-framework CFNetwork" "-framework CoreGraphics")
+    endif()
 endif()
 
 # libghostty-vt 1.0.0 (terminal emulation). apple: the official prebuilt static library.
@@ -29,11 +32,20 @@ if(APPLE)
     FetchContent_Declare(ghostty_vt URL ${GHOSTTY_VT_RELEASE}/ghostty-vt-1.0.0.xcframework.zip
         URL_HASH SHA256=2c32b7409b2b6c2ef6cfd606526de357762ad458bdc27134ad074e86506a8bc2)
     FetchContent_MakeAvailable(ghostty_vt)
-    # shortcut: the macos slice; an ios build picks ios-arm64 or ios-arm64-simulator here
+    # the slice of the platform being built
+    if(IOS AND CMAKE_OSX_SYSROOT MATCHES "iphoneos")
+        set(GHOSTTY_SLICE ios-arm64)
+    elseif(IOS)
+        set(GHOSTTY_SLICE ios-arm64-simulator)
+    else()
+        set(GHOSTTY_SLICE macos-arm64_x86_64)
+    endif()
+    file(GLOB GHOSTTY_LIB_PATH ${ghostty_vt_SOURCE_DIR}/${GHOSTTY_SLICE}/*.a)
+    get_filename_component(GHOSTTY_LIB ${GHOSTTY_LIB_PATH} NAME)
     add_library(ghostty-vt-static STATIC IMPORTED)
     set_target_properties(ghostty-vt-static PROPERTIES
-        IMPORTED_LOCATION ${ghostty_vt_SOURCE_DIR}/macos-arm64_x86_64/libghostty-vt.a
-        INTERFACE_INCLUDE_DIRECTORIES ${ghostty_vt_SOURCE_DIR}/macos-arm64_x86_64/Headers
+        IMPORTED_LOCATION ${ghostty_vt_SOURCE_DIR}/${GHOSTTY_SLICE}/${GHOSTTY_LIB}
+        INTERFACE_INCLUDE_DIRECTORIES ${ghostty_vt_SOURCE_DIR}/${GHOSTTY_SLICE}/Headers
         INTERFACE_COMPILE_DEFINITIONS GHOSTTY_STATIC)
 else()
     FetchContent_Declare(ghostty_vt URL ${GHOSTTY_VT_RELEASE}/libghostty-vt-1.0.0.tar.gz
@@ -64,6 +76,9 @@ if(IMCODE_BUILD_TESTS)
 endif()
 add_subdirectory(external/acp-cpp)
 add_subdirectory(external/acp-host)
+if(IOS) # no SecTrustCopyAnchorCertificates on ios
+    target_compile_definitions(acp_host PRIVATE CPPHTTPLIB_DISABLE_MACOSX_AUTOMATIC_ROOT_CERTIFICATES)
+endif()
 file(GLOB IMGUI_CORE ${IMSHELL_IMGUI_DIR}/imgui*.cpp)
 imshell_embed_fonts(${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts)
 imshell_embed_images(${CMAKE_CURRENT_SOURCE_DIR}/assets/images) # none yet: both lookups must exist
@@ -105,6 +120,10 @@ foreach(embed "helper_bytes|kHelperBytes|${IMCODE_HELPER_IN}|${IMCODE_HELPER_DEP
     target_sources(imcode PRIVATE ${CMAKE_BINARY_DIR}/${file}.cpp)
 endforeach()
 target_sources(imcode PRIVATE src/watch.cpp src/folder_watch.cpp)
+if(IOS)
+    target_sources(imcode PRIVATE src/ios_main.mm)
+    set_source_files_properties(src/ios_main.mm PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-x;objective-c++;-fobjc-arc")
+endif()
 # the version shown and compared by the updater; a test build of an update overrides it
 set(IMCODE_VERSION ${PROJECT_VERSION} CACHE STRING "the version")
 # the commit it was built from, shown in settings
@@ -131,6 +150,10 @@ imshell_app(imcode NAME ImCode ID io.github.dunkbing.imcode VERSION ${IMCODE_VER
             APPCAST "${IMCODE_APPCAST_URL}" PUBLIC_KEY "${IMCODE_UPDATE_KEY}"
             ICON ${CMAKE_CURRENT_SOURCE_DIR}/assets/icon/imcode.icns ICON_ICO ${CMAKE_CURRENT_SOURCE_DIR}/assets/icon/imcode.ico)
 target_link_libraries(imcode PRIVATE imshell::imshell imshell::components imshell::markdown acp::host ${IMCODE_SSH} ghostty-vt-static)
+if(IOS) # imshell_app writes no ios plist
+    configure_file(cmake/Info-iOS.plist.in ${CMAKE_BINARY_DIR}/Info-iOS.plist @ONLY)
+    set_target_properties(imcode PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_BINARY_DIR}/Info-iOS.plist)
+endif()
 
 # ctest: configure with -DIMCODE_BUILD_TESTS=ON (turns on the echo agent it talks to)
 if(IMCODE_BUILD_TESTS)

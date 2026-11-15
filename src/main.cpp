@@ -1,3 +1,4 @@
+#include <TargetConditionals.h>
 #include "app.hpp"
 #include "text.hpp"
 #include "trace.hpp"
@@ -1529,6 +1530,19 @@ void App::frame() {
     traceResize(frameFrom, crumb.on ? crumb.right - crumb.left : -1.0f);
 }
 
+#if TARGET_OS_IPHONE
+// ios: uikit owns the loop and the process start (src/ios_main.mm); its root controller creates the shell here
+bool imcodeCreateShell() {
+    static imshell::App shell;
+    static App app;
+    imshell::Config config;
+    config.title = "ImCode";
+    config.appName = "imcode";
+    app.shell = &shell;
+    app.upload = [](const uint8_t* rgba, int w, int h) { return shell.createTexture(rgba, w, h); };
+    return shell.create(config, app);
+}
+#else
 int main(int argc, char** argv) {
     imshell::Config config;
     config.title = "ImCode";
@@ -1585,3 +1599,4 @@ int main(int argc, char** argv) {
     shell.destroy();
     return 0;
 }
+#endif
