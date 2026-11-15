@@ -1045,6 +1045,9 @@ void App::frame() {
         onboarding();
     } else {
         const bool list = !narrow || sidebarOpen || current < 0;
+        if (TARGET_OS_IPHONE && narrow && list) { // the strips by the status bar and the home indicator take the list's colour
+            ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), display, ImGui::GetColorU32(colors.mantle));
+        }
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() - kPanelTopShift);
         crumb.on = false;
         bool resized = false; // a panel was dragged to a new size: saved when let go

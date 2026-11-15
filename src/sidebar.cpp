@@ -85,8 +85,9 @@ void App::sidebar() {
         }
         ImGui::PushID(i);
         const ImVec2 at = ImGui::GetCursorPos();
-        const float width = ImGui::GetContentRegionAvail().x - Theme::Spacing::L; // the panel's gap on the left, mirrored on the right
-        if (rowButton("##thread", i == current, line * 3 + 14, 0, Round::Row, Theme::Spacing::L)) {
+        const float rightGap = TARGET_OS_IPHONE ? 6.0f : Theme::Spacing::L; // the panel's gap on the left, mirrored on the right; the search field's on a phone
+        const float width = ImGui::GetContentRegionAvail().x - rightGap;
+        if (rowButton("##thread", i == current, line * 3 + 14, 0, Round::Row, rightGap)) {
             open = i;
         }
         if (!t.host.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
