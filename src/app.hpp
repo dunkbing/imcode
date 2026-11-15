@@ -100,6 +100,8 @@ struct App : imshell::Delegate {
     std::string openFolder; // `imcode <folder>`: opened as a project with a new thread
     int recall = -1; // the sent prompt shown by up/down, counted back from the newest; -1 = none
     bool settingsWant = false;
+    bool filterWant = false, machinesWant = false; // the phone list rows ask for the popups that live elsewhere
+    ImVec2 machineAnchor{};                        // the Machines row, where its popup opens
     int settingsTab = 0;            // the page of the settings dialog
     bool machineAdding = false;     // asked for the add dialog over the app
     bool machineAddingIn = false;   // ... and over the settings (a popup opens at the level it is asked at)
@@ -388,7 +390,7 @@ struct App : imshell::Delegate {
     double uiSidebarMs = 0, uiThreadMs = 0; // this frame's sidebar and thread area: the cause named for a slow frame
     std::string hostLastSlow ="(nothing slow yet)"; // under hostMutex: what the host thread last spent time on
     void traceState();    // the session as act/state/res lines in the trace log
-    void sidebarButtons(); // project filter, add project, new thread: in the title bar
+    void sidebarButtons(bool phoneList = false); // project filter, add project, new thread: in the title bar (the phone list only has the filter popup)
     bool barButton(const char* icon, bool on, bool hideIcon = false); // a flat title-bar button
     bool sidebarToggle(bool shown); // the sidebar glyph: a window with a left pane, filled while the list shows
 

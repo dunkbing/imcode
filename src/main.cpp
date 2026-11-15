@@ -1006,11 +1006,10 @@ void App::frame() {
             ImGui::SetCursorPosX(current >= 0 ? ImGui::GetCursorPosX() + 6 : 20);
             ImGui::PushFont(phoneBold, 24);
             ImGui::SetCursorPosY(top + 11 - ImGui::GetTextLineHeight() * 0.5f); // centred on the 22 pt buttons
-            ImGui::TextUnformatted("Threads");
+            ImGui::TextUnformatted("ImCode");
             ImGui::PopFont();
-            ImGui::SetCursorPos(ImVec2(display.x - (3 * 30 + 2 * 6) - 14, top));
         }
-        sidebarButtons();
+        sidebarButtons(phoneList);
         ImGui::SameLine(0, 12);
         barLead = ImGui::GetCursorScreenPos().x;
     }

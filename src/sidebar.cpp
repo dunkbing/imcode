@@ -30,12 +30,15 @@ void App::sidebar() {
     const Colors colors = themeColors();
     const float button = ImGui::GetFrameHeight();
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const bool phone = TARGET_OS_IPHONE && phoneFont && ImGui::GetIO().DisplaySize.x < 720; // the phone list is laid out like a drawer
 
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + kPanelTopShift); // the panels start higher than the theme's padding
     // the project filter, add project and new thread buttons are in the title bar (sidebarButtons)
     // clear of the divider beside the list
-    searchField("##search", "Search", search, sizeof(search), ImGui::GetContentRegionAvail().x - 6);
-    ImGui::Spacing();
+    if (!phone) {
+        searchField("##search", "Search", search, sizeof(search), ImGui::GetContentRegionAvail().x - 6);
+        ImGui::Spacing();
+    }
     // threads, newest first; a draft (nothing sent yet) is not listed
     std::vector<int> order;
     int archivedCount = 0;
@@ -54,7 +57,6 @@ void App::sidebar() {
             order.push_back(i);
         }
     }
-    const bool phone = TARGET_OS_IPHONE && phoneFont; // the phone list: proportional face, groups by state, no cards
     // pinned first, oldest pin first (a new message does not move a row); then what waits for the user, then the newest
     std::ranges::stable_sort(order, [&](int a, int b) {
         const Thread& x = *data.threads[a];
@@ -76,35 +78,57 @@ void App::sidebar() {
     static int focusedFor = -1; // the row whose field was given the keyboard
     bool renameFocus = renaming >= 0 && focusedFor != renaming;
     focusedFor = renaming;
-    ImGui::BeginChild("threads", ImVec2(0, -(button + ImGui::GetStyle().ItemSpacing.y)));
+    ImGui::BeginChild("threads", ImVec2(0, -((phone ? 54.0f : button) + ImGui::GetStyle().ItemSpacing.y)));
     bool afterPinned = false;
-    const auto groupOf = [](const Thread& u) -> std::string_view {
-        return u.pinnedAt ? "Pinned" : u.needsAnswer() ? "Needs you" : u.busy() ? "Working" : "Recent";
-    };
-    std::string_view lastGroup;
     if (phone) {
         ImGui::PushFont(phoneFont, 15); // the list's own face and size
     }
     const float line = ImGui::GetTextLineHeight();
+    // the phone list, laid out like a drawer: big navigation rows, then the recent threads as one icon and one title each
+    const auto navRow = [&](const char* id, const char* icon, const std::string& label, const std::string& hint) {
+        const ImVec2 min = ImGui::GetCursorScreenPos();
+        const ImVec2 at = ImGui::GetCursorPos();
+        const float w = ImGui::GetContentRegionAvail().x - 6;
+        const bool clicked = rowButton(id, false, 48, 0, Round::Row, 6);
+        const ImVec2 next = ImGui::GetCursorPos();
+        const float y = at.y + (48 - ImGui::GetTextLineHeight()) * 0.5f;
+        ImGui::SetCursorPos(ImVec2(at.x + 14, y));
+        ImGui::TextColored(colors.text, "%s", icon);
+        ImGui::SetCursorPos(ImVec2(at.x + 52, y));
+        ImGui::TextUnformatted(label.c_str());
+        if (!hint.empty()) {
+            ImGui::SetCursorPos(ImVec2(at.x + w - ImGui::CalcTextSize(hint.c_str()).x - 12, y));
+            ImGui::TextColored(colors.overlay1, "%s", hint.c_str());
+        }
+        ImGui::SetCursorPos(next);
+        ImGui::Dummy(ImVec2(0, 0));
+        return std::pair{clicked, min};
+    };
+    if (phone) {
+        const bool picked = filterProject >= 0 && filterProject < static_cast<int>(data.projects.size());
+        if (navRow("##nav-projects", ICON_FA_FOLDER_OPEN, "Projects",
+                   picked ? cut(std::filesystem::path(data.projects[filterProject].cwd).filename().string(), 16) : "All").first) {
+            filterWant = true;
+        }
+        const auto machine = navRow("##nav-machines", ICON_FA_SERVER, "Machines",
+                                    pickOp.isRunning() ? "Connecting..." : data.machine.empty() ? "This computer" : cut(data.machine, 16));
+        if (machine.first) {
+            machinesWant = true;
+        }
+        machineAnchor = machine.second;
+        if ((archivedCount > 0 || showArchived) &&
+            navRow("##nav-archive", ICON_FA_BOX_ARCHIVE, showArchived ? "Back to threads" : "Archive", showArchived ? "" : std::to_string(archivedCount)).first) {
+            showArchived = !showArchived;
+        }
+        ImGui::Dummy(ImVec2(0, 6));
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14);
+        ImGui::PushFont(phoneBold, 13);
+        ImGui::TextColored(colors.overlay1, "%s", showArchived ? "Archived" : "Recents");
+        ImGui::PopFont();
+    }
     for (const int i : order) {
         const Thread& t = *data.threads[i];
-        if (phone) {
-            // a label over each state group, with its count
-            const std::string_view group = groupOf(t);
-            if (group != lastGroup) {
-                lastGroup = group;
-                int count = 0;
-                for (const int o : order) {
-                    const Thread& u = *data.threads[o];
-                    count += groupOf(u) == group;
-                }
-                ImGui::Dummy(ImVec2(0, 4));
-                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 8);
-                ImGui::PushFont(phoneBold, 13);
-                ImGui::TextColored(group == "Needs you" ? colors.peach : colors.overlay1, "%.*s  %d", static_cast<int>(group.size()), group.data(), count);
-                ImGui::PopFont();
-            }
-        } else if (anyPinned && (i == order.front() || (!t.pinnedAt && !afterPinned))) {
+        if (!phone && anyPinned && (i == order.front() || (!t.pinnedAt && !afterPinned))) {
             afterPinned = !t.pinnedAt;
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + Theme::Spacing::L);
             ImGui::TextColored(colors.overlay0, "%s", t.pinnedAt ? "Pinned" : "Threads");
@@ -113,7 +137,7 @@ void App::sidebar() {
         const ImVec2 at = ImGui::GetCursorPos();
         const float rightGap = TARGET_OS_IPHONE ? 6.0f : Theme::Spacing::L; // the panel's gap on the left, mirrored on the right; the search field's on a phone
         const float width = ImGui::GetContentRegionAvail().x - rightGap;
-        if (rowButton("##thread", i == current, line * 3 + 14, 0, Round::Row, rightGap)) {
+        if (rowButton("##thread", i == current, phone ? 52.0f : line * 3 + 14, 0, Round::Row, rightGap)) {
             open = i;
         }
         if (!t.host.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
@@ -147,6 +171,49 @@ void App::sidebar() {
             ImGui::EndPopup();
         }
         const ImVec2 next = ImGui::GetCursorPos();
+        if (phone) {
+            // an icon (a coloured dot while the thread needs you, works, failed or has news) and the title
+            const float y = at.y + (52 - line) * 0.5f;
+            const ImU32 dot = ImGui::GetColorU32(t.needsAnswer() ? colors.peach : t.busy() ? colors.blue : t.errored ? colors.red : colors.green);
+            const bool lit = t.needsAnswer() || t.busy() || t.errored || (t.unread && i != current);
+            ImGui::SetCursorPos(ImVec2(at.x + 14, at.y + 26 - 9));
+            if (lit) {
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(p.x + 9, p.y + 9), 5, dot);
+                ImGui::Dummy(ImVec2(18, 18));
+            } else {
+                agentIcon(t.agentId, 18);
+            }
+            if (renaming == i) {
+                ImGui::SetCursorPos(ImVec2(at.x + 48, at.y + 8));
+                ImGui::SetNextItemWidth(width - 56);
+                if (ImGui::IsWindowAppearing() || renameFocus) {
+                    ImGui::SetKeyboardFocusHere();
+                    renameFocus = false;
+                }
+                const bool keep = ui::TextField("##rename", renameText,
+                                                {.width = width - 56, .flags = ImGuiInputTextFlags_EnterReturnsTrue |
+                                                                              ImGuiInputTextFlags_AutoSelectAll});
+                if (keep && !renameText.empty()) {
+                    renamed = i;
+                } else if (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsItemDeactivated()) {
+                    renaming = -1;
+                }
+            } else {
+                std::string title = t.title;
+                const float room = width - 52 - 12;
+                if (ImGui::CalcTextSize(title.c_str()).x > room) {
+                    do {
+                        do {
+                            title.pop_back();
+                        } while (!title.empty() && (static_cast<unsigned char>(title.back()) & 0xC0) == 0x80);
+                    } while (!title.empty() && ImGui::CalcTextSize((title + "...").c_str()).x > room);
+                    title += "...";
+                }
+                ImGui::SetCursorPos(ImVec2(at.x + 52, y));
+                ImGui::TextUnformatted(title.c_str());
+            }
+        } else {
         // the project and how long ago; the title; where and with which agent
         ImGui::SetCursorPos(ImVec2(at.x + 8, at.y + 4));
         const std::string projectName = std::filesystem::path(t.projectDir()).filename().string();
@@ -244,11 +311,8 @@ void App::sidebar() {
             }
         }
         ImGui::PopStyleColor();
-        ImGui::SetCursorPos(next);
-        if (phone) { // a hairline between rows, inset like the text
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x + 8, p.y - 1), ImVec2(p.x + width - 8, p.y - 1), ImGui::GetColorU32(colors.surface0));
         }
+        ImGui::SetCursorPos(next);
         ImGui::Dummy(ImVec2(0, 0)); // imgui wants an item after a cursor move
         ImGui::PopID();
     }
@@ -284,7 +348,7 @@ void App::sidebar() {
     ImGui::EndChild();
 
     // the archive: a count at the right of the bottom row; click to list it instead
-    if (archivedCount > 0 || showArchived) {
+    if (!phone && (archivedCount > 0 || showArchived)) {
         const std::string label = showArchived ? "Back to threads" : std::format("Archived  {}", archivedCount);
         ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - ImGui::CalcTextSize(label.c_str()).x - 16);
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
@@ -298,7 +362,31 @@ void App::sidebar() {
         ImGui::SameLine();
         ImGui::SetCursorPosX(ImGui::GetStyle().WindowPadding.x);
     }
-    if (imshell::IconButton(ICON_FA_GEAR, imshell::ButtonVariant::Secondary, ImVec2(button, button))) {
+    if (phone) {
+        // the settings circle at the left, the new thread pill at the right
+        const float h = 46;
+        const float top = ImGui::GetCursorPosY() + 4;
+        ImGui::SetCursorPos(ImVec2(ImGui::GetStyle().WindowPadding.x + 6, top));
+        ImGui::PushStyleColor(ImGuiCol_Button, colors.surface0);
+        ImGui::PushStyleColor(ImGuiCol_Text, colors.text);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, h / 2);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
+        if (ImGui::Button(ICON_FA_GEAR "##settings", ImVec2(h, h))) {
+            settingsWant = true;
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::PushStyleColor(ImGuiCol_Button, colors.text);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, colors.subtext1);
+        ImGui::PushStyleColor(ImGuiCol_Text, imshell::CurrentTheme().background);
+        const float pill = 168;
+        ImGui::SameLine();
+        ImGui::SetCursorPos(ImVec2(ImGui::GetWindowContentRegionMax().x - pill - 6, top));
+        if (ImGui::Button(ICON_FA_PLUS "   New thread", ImVec2(pill, h))) {
+            newThread(project);
+        }
+        ImGui::PopStyleColor(3);
+        ImGui::PopStyleVar(2);
+    } else if (imshell::IconButton(ICON_FA_GEAR, imshell::ButtonVariant::Secondary, ImVec2(button, button))) {
         settingsWant = true;
     }
     if (ImGui::IsItemHovered()) {
@@ -306,7 +394,9 @@ void App::sidebar() {
     }
 
     // the working machine: the list shows its threads, new threads start there
-    ImGui::SameLine();
+    if (!phone) {
+        ImGui::SameLine();
+    }
     pickOp.check([&](MachineTry r) {
         if (r.host != data.machine) {
             return; // another one was picked meanwhile
@@ -325,12 +415,20 @@ void App::sidebar() {
     const bool away = !data.machine.empty();
     const std::string machineLabel = pickOp.isRunning() ? std::string(ICON_FA_SERVER " Connecting...") :
         std::string(away ? ICON_FA_SERVER : ICON_FA_LAPTOP) + " " + (away ? cut(data.machine, 30) : std::string("This computer"));
-    if (imshell::Button(machineLabel.c_str(), imshell::ButtonVariant::Secondary, ImVec2(0, button))) {
-        ImGui::OpenPopup("machines");
-    }
-    const ImVec2 machineMin = ImGui::GetItemRectMin();
-    if (ImGui::IsItemHovered()) {
-        tip(pickOp.isRunning() ? "Connecting..." : "Working machine");
+    ImVec2 machineMin = machineAnchor; // the phone's Machines row
+    if (phone) {
+        if (machinesWant) {
+            ImGui::OpenPopup("machines");
+            machinesWant = false;
+        }
+    } else {
+        if (imshell::Button(machineLabel.c_str(), imshell::ButtonVariant::Secondary, ImVec2(0, button))) {
+            ImGui::OpenPopup("machines");
+        }
+        machineMin = ImGui::GetItemRectMin();
+        if (ImGui::IsItemHovered()) {
+            tip(pickOp.isRunning() ? "Connecting..." : "Working machine");
+        }
     }
     ImGui::SetNextWindowPos(ImVec2(machineMin.x, machineMin.y - 6), ImGuiCond_Always, ImVec2(0, 1));
     ImGui::SetNextWindowSize(ImVec2(260, 0));
@@ -474,11 +572,11 @@ bool App::sidebarToggle(bool shown) {
 }
 
 // project filter, add project and new thread: drawn in the title bar, so they stay when the list is hidden
-void App::sidebarButtons() {
+void App::sidebarButtons(bool phoneList) {
     const Colors colors = themeColors();
     const bool picked = filterProject >= 0 && filterProject < static_cast<int>(data.projects.size());
-    const bool openFilter = barButton(ICON_FA_BARS_STAGGERED, picked, picked);
-    if (picked) {
+    const bool openFilter = phoneList ? std::exchange(filterWant, false) : barButton(ICON_FA_BARS_STAGGERED, picked, picked);
+    if (picked && !phoneList) {
         const float mark = 14;
         const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
         drawProjectBadge(ImGui::GetWindowDrawList(),
@@ -489,14 +587,15 @@ void App::sidebarButtons() {
         projectSearch[0] = 0;
         ImGui::OpenPopup("filter");
     }
-    if (ImGui::IsItemHovered()) {
+    if (!phoneList && ImGui::IsItemHovered()) {
         tip("%s", filterProject >= 0 && filterProject < static_cast<int>(data.projects.size())
                                     ? std::filesystem::path(data.projects[filterProject].cwd).filename().string().c_str()
                                     : "All projects");
     }
     // under its button, left edges aligned
     const float popupWidth = std::min(300.0f, ImGui::GetIO().DisplaySize.x - 16); // a phone is narrower than the list
-    ImGui::SetNextWindowPos(ImVec2(std::clamp(ImGui::GetItemRectMin().x, 8.0f, ImGui::GetIO().DisplaySize.x - popupWidth - 8), ImGui::GetItemRectMax().y + 6));
+    ImGui::SetNextWindowPos(phoneList ? ImVec2(8, 56)
+                                      : ImVec2(std::clamp(ImGui::GetItemRectMin().x, 8.0f, ImGui::GetIO().DisplaySize.x - popupWidth - 8), ImGui::GetItemRectMax().y + 6));
     ImGui::SetNextWindowSize(ImVec2(popupWidth, 0));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, colors.mantle);
     ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, Round::Dialog);
@@ -565,6 +664,9 @@ void App::sidebarButtons() {
             }
         }
         ImGui::EndPopup();
+    }
+    if (phoneList) {
+        return;
     }
     ImGui::SameLine(0, 6);
     if (barButton(ICON_FA_FOLDER_PLUS, false)) {
