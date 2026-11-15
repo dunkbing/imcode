@@ -1,3 +1,4 @@
+#include "tip.hpp"
 #include "app.hpp"
 #include "imshell/spinner.hpp"
 #include "home.hpp"
@@ -364,7 +365,7 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
             ImGui::PopStyleVar();
             ImGui::PopStyleColor(2);
             if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Open %s", it.toolPath.c_str());
+                tip("Open %s", it.toolPath.c_str());
             }
         }
         ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + rowHeight));
@@ -833,7 +834,7 @@ void App::composer(Thread& t, float width) {
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(2);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Attach a picture or a file");
+        tip("Attach a picture or a file");
     }
     ImGui::SameLine();
     // how full the agent's context is, at the left of the row
@@ -843,7 +844,7 @@ void App::composer(Thread& t, float width) {
         ImGui::TextColored(percent >= 80 ? colors.yellow : colors.overlay1, "%d%% context", percent);
         if (ImGui::IsItemHovered()) {
             const std::string spent = t.cost >= 0 ? std::format("\n${:.2f} so far", t.cost) : "";
-            ImGui::SetTooltip("%lldk of %lldk tokens%s", t.contextUsed / 1000, t.contextSize / 1000, spent.c_str());
+            tip("%lldk of %lldk tokens%s", t.contextUsed / 1000, t.contextSize / 1000, spent.c_str());
         }
         ImGui::SameLine();
     }
@@ -887,7 +888,7 @@ void App::composer(Thread& t, float width) {
             ImVec2(chipAt.x + 4, chipAt.y + (chipSize.y - ImGui::GetTextLineHeight()) * 0.5f),
             ImGui::GetColorU32(risky ? colors.peach : chipHot ? colors.text : colors.overlay1), modeLabel.c_str());
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s: permission mode (shift+tab to change)", currentName(mode).c_str());
+            tip("%s: permission mode (shift+tab to change)", currentName(mode).c_str());
         }
         if (clicked) {
             devOpenModels = true; // the picker, where modes are listed
@@ -1014,7 +1015,7 @@ void App::composer(Thread& t, float width) {
     draw->AddText(ImVec2(centre.x - size.x * 0.5f, centre.y - size.y * 0.5f),
                   ImGui::GetColorU32(ready ? colors.crust : colors.overlay1), glyph);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", t.busy() ? "Stop" : uploading ? "Waiting for the files to upload (remove one to skip it)" : "Send (Enter)");
+        tip("%s", t.busy() ? "Stop" : uploading ? "Waiting for the files to upload (remove one to skip it)" : "Send (Enter)");
     }
     if (pressed && t.busy()) {
         t.cancel();
@@ -1216,7 +1217,7 @@ void App::attachedRows(float left) {
         ImGui::SetNextItemAllowOverlap(); // the remove button sits on top of it
         ImGui::InvisibleButton("tile", ImVec2(width, height));
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s", shown.c_str());
+            tip("%s", shown.c_str());
         }
         draw->AddRectFilled(lo, hi, ImGui::GetColorU32(colors.surface0), Round::Row);
         if (thumb.tex) {
@@ -1291,7 +1292,7 @@ void App::statusLine(Thread& t, float left) {
         ImGui::OpenPopup("projects");
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", t.cwd.c_str());
+        tip("%s", t.cwd.c_str());
     }
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(3);
@@ -1313,7 +1314,7 @@ void App::statusLine(Thread& t, float left) {
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered()) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            ImGui::SetTooltip("See the history");
+            tip("See the history");
         }
         if (git.changed > 0) {
             // click: what changed, file by file
@@ -1325,7 +1326,7 @@ void App::statusLine(Thread& t, float left) {
             ImGui::PopStyleColor();
             if (ImGui::IsItemHovered()) {
                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                ImGui::SetTooltip("See what changed");
+                tip("See what changed");
             }
         }
         ImGui::PopStyleVar(2);
@@ -1350,7 +1351,7 @@ void App::statusLine(Thread& t, float left) {
             ImGui::PopStyleVar();
             ImGui::PopStyleColor(3);
             if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("%s", t.wantWorktree
+                tip("%s", t.wantWorktree
                                             ? "The first message makes a worktree on a new branch and works there"
                                             : "Works in the project's folder. Click to use a worktree of its own");
             }
@@ -1757,7 +1758,7 @@ void App::threadBody(Thread& t) {
         ImGui::PopStyleVar();
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("To the newest");
+            tip("To the newest");
         }
         ImGui::EndChild();
         ImGui::PopStyleColor();
@@ -1775,14 +1776,14 @@ void App::threadBody(Thread& t) {
             drop = static_cast<int>(i);
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Remove from the queue");
+            tip("Remove from the queue");
         }
         ImGui::SameLine(0, 2);
         if (ImGui::SmallButton(ICON_FA_ARROW_UP)) {
             now = static_cast<int>(i);
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Send now: stops the running turn");
+            tip("Send now: stops the running turn");
         }
         ImGui::PopStyleVar();
         ImGui::PopStyleColor(2);

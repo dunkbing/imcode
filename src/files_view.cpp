@@ -1,3 +1,4 @@
+#include "tip.hpp"
 #include "app.hpp"
 #include "git_local.hpp"
 #include "home.hpp"
@@ -544,7 +545,7 @@ bool App::filesPanel(Thread& t, bool beside) {
                 f.treeOver = true;
             }
             if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Back to files");
+                tip("Back to files");
             }
             ImGui::TextColored(colors.overlay1, "Opening the file...");
         } else {
@@ -554,7 +555,7 @@ bool App::filesPanel(Thread& t, bool beside) {
                 f.treeOver = true;
             }
             if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Back to files");
+                tip("Back to files");
             }
             ImGui::SameLine();
             ImGui::AlignTextToFramePadding();
@@ -597,7 +598,7 @@ bool App::filesPanel(Thread& t, bool beside) {
                     f.wrap = !f.wrap;
                 }
                 if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip(f.wrap ? "Wrap long lines: on" : "Wrap long lines: off");
+                    tip(f.wrap ? "Wrap long lines: on" : "Wrap long lines: off");
                 }
             }
             if (!f.doc.note.empty()) {

@@ -1,3 +1,4 @@
+#include "tip.hpp"
 #include "platform.hpp"
 #include "app.hpp"
 #include "text.hpp"
@@ -850,6 +851,27 @@ void App::linkPoll() {
 
 void App::frame() {
     trace::Span frameSpan("slow-frame", "", 30);
+    // one line a second while frames are drawn: how many, how long, how many missed 60 fps
+    struct Tally {
+        double windowFrom = trace::nowMs(), sum = 0, worst = 0;
+        int count = 0, over = 0;
+        void add(double took) {
+            sum += took, worst = std::max(worst, took), count++, over += took > 16.7;
+            if (const double now = trace::nowMs(); now - windowFrom >= 1000) {
+                if (count >= 5) {
+                    trace::line(std::format("frames  n={} avg={:.1f}ms max={:.1f}ms over16={}", count, sum / count, worst, over));
+                }
+                windowFrom = now, sum = worst = 0, count = over = 0;
+            }
+        }
+    };
+    static Tally tally;
+    struct Timed {
+        double from = trace::nowMs();
+        ~Timed() {
+            tally.add(trace::nowMs() - from);
+        }
+    } timed;
     const double lockFrom = trace::nowMs();
     const double frameFrom = lockFrom;
     std::lock_guard lock(hostMutex);
@@ -960,7 +982,7 @@ void App::frame() {
             }
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip(listShown ? "Hide sidebar" : "Show sidebar");
+            tip(listShown ? "Hide sidebar" : "Show sidebar");
         }
         ImGui::SameLine(0, 6);
         sidebarButtons();
@@ -977,11 +999,11 @@ void App::frame() {
             toggleTerminal();
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Terminal (Ctrl+`)");
+            tip("Terminal (Ctrl+`)");
         }
         ImGui::SameLine(0, 6);
         // files and changes share the right panel: a button opens its tab, or closes the panel when it is the one showing
-        const auto panelButton = [&](const char* icon, int tab, const char* tip) {
+        const auto panelButton = [&](const char* icon, int tab, const char* hint) {
             if (barButton(icon, files.open && files.tab == tab)) {
                 if (files.open && files.tab == tab) {
                     files.open = false;
@@ -991,7 +1013,7 @@ void App::frame() {
                 }
             }
             if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("%s", tip);
+                tip("%s", hint);
             }
         };
         panelButton(ICON_FA_FOLDER_TREE, 0, "Files (Ctrl+B)");

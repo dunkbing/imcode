@@ -1,4 +1,5 @@
 // what changed in the open thread's folder since the last commit: the files, and one's diff
+#include "tip.hpp"
 #include "app.hpp"
 
 #include "acp_host/process_runner.hpp"
@@ -236,7 +237,7 @@ void App::changesDraw(Changes& c, bool docked) {
             c.reload = true;
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Check again");
+            tip("Check again");
         }
         ImGui::SameLine(0, 6);
         close = imshell::IconButton(ICON_FA_XMARK, imshell::ButtonVariant::Secondary, ImVec2(button, button));
@@ -473,7 +474,7 @@ void App::changesDraw(Changes& c, bool docked) {
                     const bool onBox = ImGui::IsMouseHoveringRect(box, ImVec2(box.x + 16, box.y + 16));
                     checkbox(draw, box, row.staged, onBox && idle);
                     if (onBox && idle) {
-                        ImGui::SetTooltip("%s", row.staged ? "Unstage" : "Stage");
+                        tip("%s", row.staged ? "Unstage" : "Stage");
                         if (ImGui::IsMouseClicked(0)) {
                             edit(row.staged ? 'u' : 's', {change});
                         }
@@ -484,7 +485,7 @@ void App::changesDraw(Changes& c, bool docked) {
                         const bool hot = ImGui::IsMouseHoveringRect(lo, hi);
                         if (hot) {
                             draw->AddRectFilled(lo, hi, ImGui::GetColorU32(colors.surface1), Round::Row);
-                            ImGui::SetTooltip("%s", change.work == '?' ? "Delete the file" : "Discard the changes");
+                            tip("%s", change.work == '?' ? "Delete the file" : "Discard the changes");
                             if (ImGui::IsMouseClicked(0)) {
                                 c.asking = {change};
                                 c.askWant = true;
@@ -518,7 +519,7 @@ void App::changesDraw(Changes& c, bool docked) {
                               folder.c_str());
                 draw->PopClipRect();
                 if (ImGui::IsItemHovered() && !over) {
-                    ImGui::SetTooltip("%s", change.path.c_str());
+                    tip("%s", change.path.c_str());
                 }
                 ImGui::PopID();
             }

@@ -1,3 +1,4 @@
+#include "tip.hpp"
 #include "app.hpp"
 
 #include "imshell/button.hpp"
@@ -332,7 +333,7 @@ bool App::machineDialog(bool inSettings) {
             const float rowHeight = ImGui::GetFrameHeight() + 8;
             const ImVec2 rowAt = ImGui::GetCursorScreenPos();
             const float rowWidth = ImGui::GetContentRegionAvail().x;
-            if (ImGui::Selectable("##keysRow", false, 0, ImVec2(rowWidth, rowHeight))) {
+            if (ImGui::Selectable("##keysRow", false, ImGuiSelectableFlags_NoAutoClosePopups, ImVec2(rowWidth, rowHeight))) {
                 keysSheet = true;
                 ImGui::OpenPopup("##keysSheet");
             }
@@ -416,7 +417,7 @@ void App::keysSheetDraw() {
         const bool hasPublic = machinePublic.contains(key);
         const float buttons = 70 + 8 + (hasPublic ? 94 + 8 : 0);
         // tapping the name picks it as the only key for this machine
-        if (ImGui::Selectable((std::string(ICON_FA_KEY "  ") + key + "###pick").c_str(), chosen, 0,
+        if (ImGui::Selectable((std::string(ICON_FA_KEY "  ") + key + "###pick").c_str(), chosen, ImGuiSelectableFlags_NoAutoClosePopups,
                               ImVec2(ImGui::GetContentRegionAvail().x - buttons, 0))) {
             machineKey = chosen ? "" : key;
         }
@@ -641,7 +642,7 @@ void App::settingsDraw() {
                 settingsTab = i;
             }
             if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("%s", pages[i].name);
+                tip("%s", pages[i].name);
             }
         }
     }
@@ -716,7 +717,7 @@ void App::settingsDraw() {
                 ImGui::PopStyleColor(2);
                 ImGui::PopStyleVar();
                 if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip("Forget this machine");
+                    tip("Forget this machine");
                 }
                 ImGui::PopID();
             }
@@ -789,7 +790,7 @@ void App::settingsDraw() {
             ImGui::TextColored(colors.overlay0, ICON_FA_COPY);
             if (ImGui::IsMouseHoveringRect(from, ImGui::GetItemRectMax())) { // the line and its icon are one target
                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                ImGui::SetTooltip("Copy the version and commit");
+                tip("Copy the version and commit");
                 if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                     ImGui::SetClipboardText("ImCode " IMCODE_VERSION " " IMCODE_COMMIT);
                     ui::Toast("Copied", ui::Tone::Success, 2);
@@ -809,7 +810,7 @@ void App::settingsDraw() {
             }
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Copies the end of this run's trace log (at most the last 1 MB) with its machine and build header. It holds what you did by name (switching threads, sending, panels), timings, errors, memory use and counts: never message text, file contents, tokens or paths beyond file names");
+            tip("Copies the end of this run's trace log (at most the last 1 MB) with its machine and build header. It holds what you did by name (switching threads, sending, panels), timings, errors, memory use and counts: never message text, file contents, tokens or paths beyond file names");
         }
         ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
         if (imshell::Button("Clear Remote Cache", imshell::ButtonVariant::Secondary)) {
@@ -817,7 +818,7 @@ void App::settingsDraw() {
             ui::Toast("Remote conversation cache cleared", ui::Tone::Success, 2);
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Threads on another machine open from a copy of the end of their transcript kept in this app's data folder (remote-cache, at most 50 MB, oldest dropped first). It is the same text as the file on that machine, so it holds your messages and the agent's replies: clear it here, or delete the folder");
+            tip("Threads on another machine open from a copy of the end of their transcript kept in this app's data folder (remote-cache, at most 50 MB, oldest dropped first). It is the same text as the file on that machine, so it holds your messages and the agent's replies: clear it here, or delete the folder");
         }
 #ifdef IMCODE_UPDATER
         ImGui::Dummy(ImVec2(0, Theme::Spacing::S));

@@ -1,5 +1,6 @@
 // the history of the open thread's repository: commits with a branch graph; enter or a
 // double click shows what a commit changed
+#include "tip.hpp"
 #include "app.hpp"
 
 #include "imshell/button.hpp"
@@ -169,7 +170,7 @@ void App::graphDraw() {
         g.reload = true;
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Read again");
+        tip("Read again");
     }
     ImGui::SameLine(0, 6);
     bool close = imshell::IconButton(ICON_FA_XMARK, imshell::ButtonVariant::Secondary, ImVec2(button, button));
@@ -240,7 +241,7 @@ void App::graphDraw() {
                 ImGui::TextUnformatted(d.hash.c_str());
                 if (ImGui::IsItemHovered()) {
                     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    ImGui::SetTooltip("Copy");
+                    tip("Copy");
                 }
                 if (ImGui::IsItemClicked()) {
                     ImGui::SetClipboardText(d.hash.c_str());
@@ -383,7 +384,7 @@ void App::graphDraw() {
             draw->AddText(ImVec2(end.x - 46, textY), faded(colors.overlay0), ago(e.time).c_str());
             draw->PopClipRect();
             if (ImGui::IsItemHovered() && !g.expanded) {
-                ImGui::SetTooltip("%s  %s", e.hash.substr(0, 10).c_str(), e.subject.c_str());
+                tip("%s  %s", e.hash.substr(0, 10).c_str(), e.subject.c_str());
             }
             if (opened) {
                 // the detail: the commit at the left, its files at the right

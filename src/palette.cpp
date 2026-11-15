@@ -1,3 +1,4 @@
+#include "tip.hpp"
 #include "app.hpp"
 #include "trace.hpp"
 #include "home.hpp"
@@ -293,7 +294,7 @@ void App::paletteDraw() {
         ImGui::SameLine();
         add = imshell::Button("Add", imshell::ButtonVariant::Primary, ImVec2(addWidth, 0));
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Add this folder (Cmd/Ctrl+Enter)");
+            tip("Add this folder (Cmd/Ctrl+Enter)");
         }
         if (enter && (io.KeySuper || io.KeyCtrl)) {
             add = true;

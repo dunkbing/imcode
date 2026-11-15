@@ -1,3 +1,4 @@
+#include "tip.hpp"
 #include "app.hpp"
 #include "text.hpp"
 #include "trace.hpp"
@@ -193,7 +194,7 @@ void App::sidebar() {
             }
             ImGui::Dummy(ImVec2(2 * r, ImGui::GetTextLineHeight()));
             if (t.hasAgent() && ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("The agent is running on this thread");
+                tip("The agent is running on this thread");
             }
             ImGui::SameLine(0, 5);
         }
@@ -212,7 +213,7 @@ void App::sidebar() {
             ImGui::SameLine(0, 5);
             ImGui::TextUnformatted(t.host.c_str());
             if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip(live ? "Connected to %s" : "Not connected to %s: opening the thread connects", t.host.c_str());
+                tip(live ? "Connected to %s" : "Not connected to %s: opening the thread connects", t.host.c_str());
             }
         }
         ImGui::PopStyleColor();
@@ -267,7 +268,7 @@ void App::sidebar() {
         settingsWant = true;
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Settings");
+        tip("Settings");
     }
 
     // the working machine: the list shows its threads, new threads start there
@@ -295,7 +296,7 @@ void App::sidebar() {
     }
     const ImVec2 machineMin = ImGui::GetItemRectMin();
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip(pickOp.isRunning() ? "Connecting..." : "Working machine");
+        tip(pickOp.isRunning() ? "Connecting..." : "Working machine");
     }
     ImGui::SetNextWindowPos(ImVec2(machineMin.x, machineMin.y - 6), ImGuiCond_Always, ImVec2(0, 1));
     ImGui::SetNextWindowSize(ImVec2(260, 0));
@@ -356,7 +357,7 @@ void App::sidebar() {
         ImGui::SameLine();
         ImGui::TextColored(colors.red, ICON_FA_TRIANGLE_EXCLAMATION);
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s", pickError.c_str());
+            tip("%s", pickError.c_str());
         }
     }
 
@@ -455,7 +456,7 @@ void App::sidebarButtons() {
         ImGui::OpenPopup("filter");
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", filterProject >= 0 && filterProject < static_cast<int>(data.projects.size())
+        tip("%s", filterProject >= 0 && filterProject < static_cast<int>(data.projects.size())
                                     ? std::filesystem::path(data.projects[filterProject].cwd).filename().string().c_str()
                                     : "All projects");
     }
@@ -535,13 +536,13 @@ void App::sidebarButtons() {
         paletteOpen();
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Add project");
+        tip("Add project");
     }
     ImGui::SameLine(0, 6);
     if (barButton(ICON_FA_PEN_TO_SQUARE, false)) {
         newThread(project);
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("New thread");
+        tip("New thread");
     }
 }
