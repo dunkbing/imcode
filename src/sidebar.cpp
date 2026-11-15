@@ -54,6 +54,7 @@ void App::sidebar() {
             order.push_back(i);
         }
     }
+    const bool phone = TARGET_OS_IPHONE && phoneFont; // the phone list: proportional face, groups by state, no cards
     // pinned first, oldest pin first (a new message does not move a row); then what waits for the user, then the newest
     std::ranges::stable_sort(order, [&](int a, int b) {
         const Thread& x = *data.threads[a];
@@ -64,6 +65,9 @@ void App::sidebar() {
         if (x.pinnedAt > 0) {
             return x.pinnedAt < y.pinnedAt;
         }
+        if (phone && x.needsAnswer() == y.needsAnswer() && x.busy() != y.busy()) {
+            return x.busy(); // the groups of the phone list: needs you, working, the rest
+        }
         return x.needsAnswer() != y.needsAnswer() ? x.needsAnswer() : x.updatedAt > y.updatedAt;
     });
 
@@ -73,12 +77,34 @@ void App::sidebar() {
     bool renameFocus = renaming >= 0 && focusedFor != renaming;
     focusedFor = renaming;
     ImGui::BeginChild("threads", ImVec2(0, -(button + ImGui::GetStyle().ItemSpacing.y)));
-    const float line = ImGui::GetTextLineHeight();
     bool afterPinned = false;
+    const auto groupOf = [](const Thread& u) -> std::string_view {
+        return u.pinnedAt ? "Pinned" : u.needsAnswer() ? "Needs you" : u.busy() ? "Working" : "Recent";
+    };
+    std::string_view lastGroup;
+    if (phone) {
+        ImGui::PushFont(phoneFont, 17); // the list's own face and size
+    }
+    const float line = ImGui::GetTextLineHeight();
     for (const int i : order) {
         const Thread& t = *data.threads[i];
-        // small labels over the two groups, only when there are pins
-        if (anyPinned && (i == order.front() || (!t.pinnedAt && !afterPinned))) {
+        if (phone) {
+            // a label over each state group, with its count
+            const std::string_view group = groupOf(t);
+            if (group != lastGroup) {
+                lastGroup = group;
+                int count = 0;
+                for (const int o : order) {
+                    const Thread& u = *data.threads[o];
+                    count += groupOf(u) == group;
+                }
+                ImGui::Dummy(ImVec2(0, 4));
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 8);
+                ImGui::PushFont(phoneBold, 13);
+                ImGui::TextColored(group == "Needs you" ? colors.peach : colors.overlay1, "%.*s  %d", static_cast<int>(group.size()), group.data(), count);
+                ImGui::PopFont();
+            }
+        } else if (anyPinned && (i == order.front() || (!t.pinnedAt && !afterPinned))) {
             afterPinned = !t.pinnedAt;
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + Theme::Spacing::L);
             ImGui::TextColored(colors.overlay0, "%s", t.pinnedAt ? "Pinned" : "Threads");
@@ -219,6 +245,10 @@ void App::sidebar() {
         }
         ImGui::PopStyleColor();
         ImGui::SetCursorPos(next);
+        if (phone) { // a hairline between rows, inset like the text
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x + 8, p.y - 1), ImVec2(p.x + width - 8, p.y - 1), ImGui::GetColorU32(colors.surface0));
+        }
         ImGui::Dummy(ImVec2(0, 0)); // imgui wants an item after a cursor move
         ImGui::PopID();
     }
@@ -242,6 +272,9 @@ void App::sidebar() {
             current = -1; // out of the list it was opened from
         }
         save();
+    }
+    if (phone) {
+        ImGui::PopFont();
     }
     if (order.empty()) {
         ImGui::TextColored(colors.overlay1, "%s",

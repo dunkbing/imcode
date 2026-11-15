@@ -165,6 +165,17 @@ void App::setup() {
         imshell::AddFont({{text->data, text->size}, {icons->data, icons->size, iconRanges, true}},
                         15.0f);
     }
+#if TARGET_OS_IPHONE
+    // the thread list reads as a phone app: a proportional face, code and terminals stay mono
+    if (icons) {
+        const EmbeddedFont* sans = findEmbeddedFont("Inter-Medium");
+        const EmbeddedFont* sansBold = findEmbeddedFont("Inter-SemiBold");
+        if (sans && sansBold) {
+            phoneFont = imshell::AddFont({{sans->data, sans->size}, {icons->data, icons->size, iconRanges, true}}, 16.0f);
+            phoneBold = imshell::AddFont({{sansBold->data, sansBold->size}, {icons->data, icons->size, iconRanges, true}}, 16.0f, false, false);
+        }
+    }
+#endif
     // replies: our fonts, our colours for code, icon glyphs on the copy button
     auto face = [](const char* name) {
         const EmbeddedFont* font = findEmbeddedFont(name);
@@ -973,18 +984,31 @@ void App::frame() {
     if (data.onboarded) {
         // the thread list's toggle, then the filter, add project and new thread: they stay when the list is hidden
         const bool listShown = narrow ? sidebarOpen : !data.sidebarHidden;
-        if (sidebarToggle(listShown)) {
-            if (narrow) {
-                sidebarOpen = !sidebarOpen;
-            } else {
-                data.sidebarHidden = !data.sidebarHidden;
-                save();
+        const bool phoneList = TARGET_OS_IPHONE && narrow && phoneBold && (sidebarOpen || current < 0);
+        if (!phoneList || current >= 0) {
+            if (sidebarToggle(listShown)) {
+                if (narrow) {
+                    sidebarOpen = !sidebarOpen;
+                } else {
+                    data.sidebarHidden = !data.sidebarHidden;
+                    save();
+                }
             }
+            if (ImGui::IsItemHovered()) {
+                tip(listShown ? "Hide sidebar" : "Show sidebar");
+            }
+            ImGui::SameLine(0, 6);
         }
-        if (ImGui::IsItemHovered()) {
-            tip(listShown ? "Hide sidebar" : "Show sidebar");
+        if (phoneList) {
+            // a large title at the left, the buttons at the right
+            const float top = ImGui::GetCursorPosY();
+            ImGui::SetCursorPosX(current >= 0 ? ImGui::GetCursorPosX() + 6 : 20);
+            ImGui::PushFont(phoneBold, 24);
+            ImGui::SetCursorPosY(top - 3);
+            ImGui::TextUnformatted("Threads");
+            ImGui::PopFont();
+            ImGui::SetCursorPos(ImVec2(display.x - (3 * 30 + 2 * 6) - 14, top));
         }
-        ImGui::SameLine(0, 6);
         sidebarButtons();
         ImGui::SameLine(0, 12);
         barLead = ImGui::GetCursorScreenPos().x;
@@ -1019,7 +1043,7 @@ void App::frame() {
         panelButton(ICON_FA_FOLDER_TREE, 0, "Files (Ctrl+B)");
         ImGui::SameLine(0, 6);
         panelButton(ICON_FA_CODE_BRANCH, 1, "Changes");
-    } else {
+    } else if (!(data.onboarded && TARGET_OS_IPHONE && narrow && phoneBold)) {
         ImGui::TextColored(colors.subtext0, "ImCode");
     }
     if (ownBar) {

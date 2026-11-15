@@ -147,6 +147,8 @@ struct App : imshell::Delegate {
     int projectOn(const std::string& host) const; // the first project there, or -1
     int switchProjectTo = -1; // picked in the projects popup: applied after the frame's ui
     bool sidebarOpen = false; // narrow windows (phones): the thread list covers the thread
+    ImFont* phoneFont = nullptr; // ios: the proportional faces of the thread list (null elsewhere)
+    ImFont* phoneBold = nullptr;
     bool devOpenModels = false; // ui checks: open the model popup once
     bool devModeSet = false;    // ui checks: ;mode:<value>; applied
     std::string switchAgentTo; // picked in the model popup: applied after the frame's ui
