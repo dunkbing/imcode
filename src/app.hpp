@@ -114,6 +114,8 @@ struct App : imshell::Delegate {
     bool keyShow = false;            // ... its passphrase shown
     std::string keyLabel, keyPass, keyError;
     void keySheetDraw();
+    bool keysSheet = false;          // the keys sheet is up over the add dialog
+    void keysSheetDraw();
     bool machineRemember = true;     // keep the passphrase that unlocked a key
     std::string machineKey;          // the imported key chosen for this machine; empty = any
     void machineKeep(const std::string& name, std::string pem); // imports a key, then connects again

@@ -212,7 +212,7 @@ bool App::machineDialog(bool inSettings) {
     ImGui::PopStyleVar(3);
     ImGui::PopStyleColor(2);
     if (adding) {
-        const bool sheetOpen = keySheet; // its own escape and clicks must not close this dialog
+        const bool sheetOpen = keySheet || keysSheet; // their own escape and clicks must not close this dialog
         const bool done = std::exchange(machineDone, false) || (machineScanning && !hostImport.op.isRunning());
         if (done) {
             machineScanning = false;
@@ -256,7 +256,8 @@ bool App::machineDialog(bool inSettings) {
         ImGui::TextColored(colors.overlay1, "Esc");
         ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
         ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
-        ImGui::TextWrapped("A VPS, a Mac mini, a box at home: ImCode reaches it over ssh, and agents there keep running while your laptop sleeps.");
+        ImGui::TextWrapped(TARGET_OS_IPHONE ? "A server, a Mac mini, a box at home. ImCode reaches it over ssh."
+                                            : "A VPS, a Mac mini, a box at home: ImCode reaches it over ssh, and agents there keep running while your laptop sleeps.");
         ImGui::PopStyleColor();
         ImGui::Dummy(ImVec2(0, Theme::Spacing::M));
         const float addWidth = 64;
@@ -326,88 +327,25 @@ bool App::machineDialog(bool inSettings) {
                     machineKey.clear();
                 }
             }
+            // one row that opens the keys sheet
             ImGui::Dummy(ImVec2(0, Theme::Spacing::M));
-            ImGui::TextColored(colors.overlay1, "Keys");
-            if (machineKeys.empty()) {
-                ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
-                ImGui::TextWrapped("No keys yet. Add one to sign in without a password.");
-                ImGui::PopStyleColor();
+            const float rowHeight = ImGui::GetFrameHeight() + 8;
+            const ImVec2 rowAt = ImGui::GetCursorScreenPos();
+            const float rowWidth = ImGui::GetContentRegionAvail().x;
+            if (ImGui::Selectable("##keysRow", false, 0, ImVec2(rowWidth, rowHeight))) {
+                keysSheet = true;
+                ImGui::OpenPopup("##keysSheet");
             }
-            for (const std::string& key : machineKeys) {
-                ImGui::PushID(key.c_str());
-                const bool chosen = machineKey == key;
-                const bool hasPublic = machinePublic.contains(key);
-                const float buttons = 70 + 8 + (hasPublic ? 94 + 8 : 0);
-                // tapping the name picks it as the only key for this machine
-                if (ImGui::Selectable((std::string(ICON_FA_KEY "  ") + key + "###pick").c_str(), chosen, 0,
-                                      ImVec2(ImGui::GetContentRegionAvail().x - buttons, 0))) {
-                    machineKey = chosen ? "" : key;
-                }
-                if (hasPublic) {
-                    ImGui::SameLine(0, 8);
-                    if (imshell::Button("Public key", imshell::ButtonVariant::Secondary, ImVec2(94, 0))) {
-                        ImGui::SetClipboardText(machinePublic[key].c_str());
-                        machineNotice = "Public key copied. Add it to ~/.ssh/authorized_keys on the machine.";
-                    }
-                }
-                ImGui::SameLine(0, 8);
-                if (imshell::Button("Remove", imshell::ButtonVariant::Secondary, ImVec2(70, 0))) {
-                    Ssh::removeKey(key);
-                    machineKeysStale = true;
-                }
-                ImGui::PopID();
-            }
-            if (!machineKeys.empty()) {
-                ImGui::PushStyleColor(ImGuiCol_Text, colors.overlay1);
-                ImGui::TextWrapped(machineKey.empty() ? "Every key is tried. Tap one to use only it for this machine."
-                                                      : "Only the highlighted key is used for this machine.");
-                ImGui::PopStyleColor();
-            }
-            ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
-            const ImVec2 third((ImGui::GetContentRegionAvail().x - 16) / 3, 0);
-            if (imshell::Button("Import", imshell::ButtonVariant::Secondary, third)) {
-                std::error_code ec;
-                const std::string tmp = std::string(homeEnv() ? homeEnv() : "") + "/tmp";
-                std::filesystem::create_directories(tmp, ec);
-                // the picker copies the file here; its text goes to the keychain and the copy is deleted
-                imshell::OpenFileDialog({}, [this](const std::string& path) {
-                    std::ifstream in(path, std::ios::binary);
-                    std::string pem(std::istreambuf_iterator<char>(in), {});
-                    std::error_code rm;
-                    std::filesystem::remove(path, rm);
-                    machineKeep(std::filesystem::path(path).filename().string(), pem);
-                }, tmp);
-            }
-            ImGui::SameLine(0, 8);
-            if (imshell::Button("Paste", imshell::ButtonVariant::Secondary, third)) {
-                std::string name = "pasted key";
-                for (int n = 2; std::ranges::find(machineKeys, name) != machineKeys.end(); ++n) {
-                    name = "pasted key " + std::to_string(n);
-                }
-                const char* clip = ImGui::GetClipboardText();
-                machineKeep(name, clip ? clip : "");
-            }
-            ImGui::SameLine(0, 8);
-            if (imshell::Button("Generate", imshell::ButtonVariant::Secondary, third)) {
-                for (int n = 1;; ++n) {
-                    keyLabel = std::format("ED25519-{:02}", n);
-                    if (std::ranges::find(machineKeys, keyLabel) == machineKeys.end()) {
-                        break;
-                    }
-                }
-                keyPass.clear();
-                keyShow = false;
-                keyError.clear();
-                keySheet = true;
-                ImGui::OpenPopup("##keySheet");
-            }
-            ImGui::Checkbox("Remember passphrases", &machineRemember);
-            if (!machineNotice.empty()) {
-                ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
-                ImGui::TextWrapped("%s", machineNotice.c_str());
-                ImGui::PopStyleColor();
-            }
-            keySheetDraw();
+            const std::string summary = (machineKeys.empty() ? std::string("None yet")
+                                         : !machineKey.empty() ? machineKey
+                                                               : std::to_string(machineKeys.size()) + (machineKeys.size() == 1 ? " key" : " keys")) +
+                                        "  >";
+            ImDrawList* draw = ImGui::GetWindowDrawList();
+            const float textY = rowAt.y + (rowHeight - ImGui::GetTextLineHeight()) / 2;
+            draw->AddText(ImVec2(rowAt.x + 4, textY), ImGui::ColorConvertFloat4ToU32(colors.text), ICON_FA_KEY "   Keys");
+            draw->AddText(ImVec2(rowAt.x + rowWidth - ImGui::CalcTextSize(summary.c_str()).x - 4, textY),
+                          ImGui::ColorConvertFloat4ToU32(colors.overlay1), summary.c_str());
+            keysSheetDraw();
         }
         if (std::exchange(machineRetry, false)) {
             enter = true;
@@ -436,6 +374,122 @@ bool App::machineDialog(bool inSettings) {
         ImGui::EndPopup();
     }
     return adding;
+}
+
+// the keys of this phone: import, paste or generate one, pick the one for this machine
+// the keys of this phone: import, paste or generate one, pick the one for this machine
+void App::keysSheetDraw() {
+    const Colors colors = themeColors();
+    const bool nested = keySheet; // the generate sheet's own escape must not close this one too
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(520.0f, vp->WorkSize.x - 16), 0));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, colors.mantle);
+    ImGui::PushStyleColor(ImGuiCol_Border, colors.overlay0);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, Round::Dialog);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16, 14));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1);
+    const bool open = ImGui::BeginPopupModal("##keysSheet", nullptr,
+                                             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::PopStyleVar(3);
+    ImGui::PopStyleColor(2);
+    if (!open) {
+        keysSheet = false;
+        return;
+    }
+    const float x0 = ImGui::GetCursorPosX();
+    const float width = ImGui::GetContentRegionAvail().x;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Keys");
+    ImGui::SameLine(x0 + width - 64);
+    const bool done = imshell::Button("Done", imshell::ButtonVariant::Primary, ImVec2(64, 0));
+    ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
+    if (machineKeys.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
+        ImGui::TextWrapped("No keys yet. Add one to sign in without a password.");
+        ImGui::PopStyleColor();
+    }
+    for (const std::string& key : machineKeys) {
+        ImGui::PushID(key.c_str());
+        const bool chosen = machineKey == key;
+        const bool hasPublic = machinePublic.contains(key);
+        const float buttons = 70 + 8 + (hasPublic ? 94 + 8 : 0);
+        // tapping the name picks it as the only key for this machine
+        if (ImGui::Selectable((std::string(ICON_FA_KEY "  ") + key + "###pick").c_str(), chosen, 0,
+                              ImVec2(ImGui::GetContentRegionAvail().x - buttons, 0))) {
+            machineKey = chosen ? "" : key;
+        }
+        if (hasPublic) {
+            ImGui::SameLine(0, 8);
+            if (imshell::Button("Public key", imshell::ButtonVariant::Secondary, ImVec2(94, 0))) {
+                ImGui::SetClipboardText(machinePublic[key].c_str());
+                machineNotice = "Public key copied. Add it to ~/.ssh/authorized_keys on the machine.";
+            }
+        }
+        ImGui::SameLine(0, 8);
+        if (imshell::Button("Remove", imshell::ButtonVariant::Secondary, ImVec2(70, 0))) {
+            Ssh::removeKey(key);
+            machineKeysStale = true;
+        }
+        ImGui::PopID();
+    }
+    if (!machineKeys.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, colors.overlay1);
+        ImGui::TextWrapped(machineKey.empty() ? "Every key is tried. Tap one to use only it for this machine."
+                                              : "Only the highlighted key is used for this machine.");
+        ImGui::PopStyleColor();
+    }
+    ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
+    const ImVec2 third((ImGui::GetContentRegionAvail().x - 16) / 3, 0);
+    if (imshell::Button("Import", imshell::ButtonVariant::Secondary, third)) {
+        std::error_code ec;
+        const std::string tmp = std::string(homeEnv() ? homeEnv() : "") + "/tmp";
+        std::filesystem::create_directories(tmp, ec);
+        // the picker copies the file here; its text goes to the keychain and the copy is deleted
+        imshell::OpenFileDialog({}, [this](const std::string& path) {
+            std::ifstream in(path, std::ios::binary);
+            std::string pem(std::istreambuf_iterator<char>(in), {});
+            std::error_code rm;
+            std::filesystem::remove(path, rm);
+            machineKeep(std::filesystem::path(path).filename().string(), pem);
+        }, tmp);
+    }
+    ImGui::SameLine(0, 8);
+    if (imshell::Button("Paste", imshell::ButtonVariant::Secondary, third)) {
+        std::string name = "pasted key";
+        for (int n = 2; std::ranges::find(machineKeys, name) != machineKeys.end(); ++n) {
+            name = "pasted key " + std::to_string(n);
+        }
+        const char* clip = ImGui::GetClipboardText();
+        machineKeep(name, clip ? clip : "");
+    }
+    ImGui::SameLine(0, 8);
+    if (imshell::Button("Generate", imshell::ButtonVariant::Secondary, third)) {
+        for (int n = 1;; ++n) {
+            keyLabel = std::format("ED25519-{:02}", n);
+            if (std::ranges::find(machineKeys, keyLabel) == machineKeys.end()) {
+                break;
+            }
+        }
+        keyPass.clear();
+        keyShow = false;
+        keyError.clear();
+        keySheet = true;
+        ImGui::OpenPopup("##keySheet");
+    }
+    ImGui::Checkbox("Remember passphrases", &machineRemember);
+    if (!machineNotice.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
+        ImGui::TextWrapped("%s", machineNotice.c_str());
+        ImGui::PopStyleColor();
+    }
+    keySheetDraw();
+    if (done || (!nested && ImGui::IsKeyPressed(ImGuiKey_Escape))) {
+        keysSheet = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
 }
 
 // the sheet that makes a key: a label, the type and an optional passphrase; Save makes it
