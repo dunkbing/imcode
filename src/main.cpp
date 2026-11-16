@@ -1,6 +1,9 @@
 #include "tip.hpp"
 #include "platform.hpp"
 #include "app.hpp"
+#if !TARGET_OS_IPHONE
+#include <GLFW/glfw3.h>
+#endif
 #include "text.hpp"
 #include "trace.hpp"
 
@@ -945,8 +948,69 @@ void App::linkPoll() {
     }
 }
 
+#if !TARGET_OS_IPHONE
+// the window as it was left: put back at launch (kept on a visible screen), saved a moment after it stops changing
+static void restoreWindow(GLFWwindow* w, const std::vector<int>& rect) {
+    if (!w || rect.size() != 4) {
+        return;
+    }
+    int count = 0;
+    GLFWmonitor** monitors = glfwGetMonitors(&count);
+    long best = 0;
+    int area[4] = {};
+    for (int i = 0; i < count; ++i) {
+        int mx, my, mw, mh;
+        glfwGetMonitorWorkarea(monitors[i], &mx, &my, &mw, &mh);
+        const long overlap = static_cast<long>(std::max(0, std::min(rect[2] + rect[0], mx + mw) - std::max(rect[2], mx))) *
+                             std::max(0, std::min(rect[3] + rect[1], my + mh) - std::max(rect[3], my));
+        if (overlap > best) {
+            best = overlap;
+            area[0] = mx, area[1] = my, area[2] = mw, area[3] = mh;
+        }
+    }
+    if (count > 0 && best < 100 * 100) {
+        trace::event("window.restore", std::format("w={} h={} off-screen: kept the default place", rect[0], rect[1]));
+        return; // that screen is gone
+    }
+    if (count == 0) { // no screen list (a session without a display): the rect as it was
+        glfwSetWindowSize(w, rect[0], rect[1]);
+        glfwSetWindowPos(w, rect[2], rect[3]);
+        trace::event("window.restore", std::format("w={} h={} x={} y={}", rect[0], rect[1], rect[2], rect[3]));
+        return;
+    }
+    const int width = std::min(rect[0], area[2]), height = std::min(rect[1], area[3]);
+    const int x = std::clamp(rect[2], area[0], area[0] + area[2] - width), y = std::clamp(rect[3], area[1], area[1] + area[3] - height);
+    glfwSetWindowSize(w, width, height);
+    glfwSetWindowPos(w, x, y);
+    trace::event("window.restore", std::format("w={} h={} x={} y={}", width, height, x, y));
+}
+
+void App::trackWindow() {
+    GLFWwindow* w = shell ? shell->glfwWindow() : nullptr;
+    if (!w || glfwGetWindowAttrib(w, GLFW_ICONIFIED) || glfwGetWindowAttrib(w, GLFW_MAXIMIZED)) {
+        return;
+    }
+    std::vector<int> now(4);
+    glfwGetWindowSize(w, &now[0], &now[1]);
+    glfwGetWindowPos(w, &now[2], &now[3]);
+    static std::vector<int> last;
+    static double since = 0;
+    if (now != last) {
+        last = now;
+        since = trace::nowMs();
+        imshell::requestFrames(std::chrono::milliseconds(1000)); // a frame after it settles, to save
+    } else if (now != data.window && trace::nowMs() - since > 800) {
+        data.window = now;
+        save();
+    }
+}
+#endif
+
 void App::frame() {
     trace::Span frameSpan("slow-frame", "", 30);
+#if !TARGET_OS_IPHONE
+    trackWindow();
+#endif
     // one line a second while frames are drawn: how many, how long, how many missed 60 fps
     struct Tally {
         double windowFrom = trace::nowMs(), sum = 0, worst = 0;
@@ -1696,6 +1760,17 @@ int main(int argc, char** argv) {
     if (const EmbeddedImage* icon = findEmbeddedImage("imcode-256")) { // the Dock and window icon, also outside a bundle
         config.icon = {icon->data, icon->size};
     }
+    // the size and place it was left at (not with IMCODE_WINDOW, which the ui checks use)
+    std::vector<int> restore;
+    if (!std::getenv("IMCODE_WINDOW") && !std::getenv("IMCODE_SHOT")) {
+        const char* dataDir = std::getenv("IMCODE_DATA_DIR");
+        restore = Store::loadWindow(std::filesystem::path(dataDir ? dataDir : imshell::DataDir("imcode")) / "threads.json");
+        if (restore.size() == 4 && restore[0] >= 400 && restore[1] >= 300) {
+            config.width = restore[0], config.height = restore[1];
+        } else {
+            restore.clear();
+        }
+    }
     // IMCODE_WINDOW=<width>x<height>: the first window size (ui checks of narrow layouts)
     if (const char* size = std::getenv("IMCODE_WINDOW")) {
         std::sscanf(size, "%dx%d", &config.width, &config.height);
@@ -1725,6 +1800,7 @@ int main(int argc, char** argv) {
     if (!shell.create(config, app)) {
         return 1;
     }
+    restoreWindow(shell.glfwWindow(), restore);
     // a click on a "finished" notification opens its thread (set before the loop: a click that
     // launched the app waits for it)
     imshell::notifications::OnPress([](const std::string& id) {

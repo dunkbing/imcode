@@ -306,6 +306,7 @@ struct App : imshell::Delegate {
     void applyTray();                                 // the tray icon follows data.keepRunning
 
     void save();
+    void trackWindow(); // the window rect, saved a moment after it stops changing
     void applyTheme(const std::string& id); // an imshell theme, kept in the saved data
     void startScan();
     [[nodiscard]] bool agentOn(const std::string& id) const;

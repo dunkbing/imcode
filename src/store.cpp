@@ -8,6 +8,14 @@ using json = nlohmann::json;
 
 namespace Store {
 
+    std::vector<int> loadWindow(const std::filesystem::path& file) {
+        std::ifstream in(file);
+        const json root = json::parse(in, nullptr, false);
+        auto rect = root.is_object() ? root.value("window", std::vector<int>{}) : std::vector<int>{};
+        rect.resize(rect.size() == 4 ? 4 : 0);
+        return rect;
+    }
+
     Data load(const std::filesystem::path& file) {
         trace::Span traced_("store.load", file.filename().string(), 0);
         Data out;
@@ -36,6 +44,10 @@ namespace Store {
         out.notifyFinished = root.value("notifyFinished", true);
         out.notifyOthers = root.value("notifyOthers", true);
         out.keepRunning = root.value("keepRunning", true);
+        out.window = root.value("window", std::vector<int>{});
+        if (out.window.size() != 4) {
+            out.window.clear();
+        }
         out.machines = root.value("machines", std::vector<std::string>{});
         out.machine = root.value("machine", "");
         out.importAsked = root.value("importAsked", std::vector<std::string>{});
@@ -109,6 +121,7 @@ namespace Store {
                                    {"notifyFinished", data.notifyFinished},
                                    {"notifyOthers", data.notifyOthers},
                                    {"keepRunning", data.keepRunning},
+                                   {"window", data.window},
                                    {"machines", data.machines},
                                    {"machine", data.machine},
                                    {"importAsked", data.importAsked},

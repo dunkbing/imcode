@@ -32,6 +32,8 @@ namespace Store {
         // pixels; 0: not sized yet (the panels share the room)
         float sidebarWidth = 264, filesWidth = 0, treeWidth = 220, terminalHeight = 240;
         bool sidebarHidden = false; // the thread list is hidden (title-bar toggle)
+        // the OS window as it was left (points): width, height, x, y; empty = not saved yet
+        std::vector<int> window;
         std::string lastSession;         // the thread that was open: opened again at launch
         Project filter; // the project the sidebar lists; empty cwd: all of them
         // per agent, the model, mode, ... last picked: what its next new thread starts with
@@ -44,5 +46,6 @@ namespace Store {
     };
 
     Data load(const std::filesystem::path& file);
+    std::vector<int> loadWindow(const std::filesystem::path& file); // just the saved window rect, for before the window exists
     void save(const std::filesystem::path& file, const Data& data);
 } // namespace Store
