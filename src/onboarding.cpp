@@ -263,16 +263,21 @@ bool App::machineDialog(bool inSettings) {
         ImGui::PopStyleColor();
         ImGui::Dummy(ImVec2(0, Theme::Spacing::M));
         const float addWidth = 64;
+        // every region keeps its size whatever happens (the config list scrolls, the password row and
+        // the status slot are always laid out), so the dialog never grows or moves
+        const bool listed = !TARGET_OS_IPHONE; // phones have no ssh config
+        if (listed) {
+            ImGui::TextColored(colors.overlay1, "From your ssh config");
+            ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
+            const float rowStep = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
+            ImGui::BeginChild("##configured", ImVec2(0, rowStep * 3), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+        }
         bool header = false;
         for (const SSHHostEntry& entry : configured) {
-            if (known(entry.alias)) {
+            if (!listed || known(entry.alias)) {
                 continue;
             }
-            if (!header) {
-                ImGui::TextColored(colors.overlay1, "From your ssh config");
-                ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
-                header = true;
-            }
+            header = true;
             ImGui::PushID(entry.alias.c_str());
             ImGui::AlignTextToFramePadding();
             ImGui::TextColored(colors.overlay1, ICON_FA_SERVER);
@@ -292,10 +297,14 @@ bool App::machineDialog(bool inSettings) {
             ImGui::EndDisabled();
             ImGui::PopID();
         }
-        if (header) {
-            ImGui::Dummy(ImVec2(0, Theme::Spacing::M));
+        if (listed) {
+            if (!header) {
+                ImGui::TextColored(colors.overlay0, "Nothing else in your ssh config.");
+            }
+            ImGui::EndChild();
         }
-        ImGui::TextColored(colors.overlay1, header ? "Or type how ssh reaches it" : "Type how ssh reaches it");
+        ImGui::Dummy(ImVec2(0, Theme::Spacing::M));
+        ImGui::TextColored(colors.overlay1, listed ? "Or type how ssh reaches it" : "Type how ssh reaches it");
         ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
         if (std::exchange(machineFocus, false)) {
             ImGui::SetKeyboardFocusHere();
@@ -307,14 +316,16 @@ bool App::machineDialog(bool inSettings) {
         ImGui::BeginDisabled(busy);
         enter |= imshell::Button("Add##typed", imshell::ButtonVariant::Primary, ImVec2(addWidth, 0));
         ImGui::EndDisabled();
+        ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
         if (machineAskSecret) {
-            ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
             ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - addWidth - 8);
             if (std::exchange(machineFocus, false)) {
                 ImGui::SetKeyboardFocusHere();
             }
             enter |= ui::TextField("Password or key passphrase", machineSecret,
                                    {.password = true, .flags = ImGuiInputTextFlags_EnterReturnsTrue});
+        } else {
+            ImGui::Dummy(ImVec2(0, ImGui::GetFrameHeight())); // the row is reserved
         }
         if (TARGET_OS_IPHONE) { // phones have no ~/.ssh: keys come from the files app or the clipboard
             if (std::exchange(machineKeysStale, false)) {
@@ -355,15 +366,21 @@ bool App::machineDialog(bool inSettings) {
         if (enter) {
             add(machineInput, Ssh::destination(machineInput));
         }
+        // the status slot: two lines, always laid out; a longer message is cut and shown whole on hover
+        ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
+        ImGui::BeginChild("##status", ImVec2(0, ImGui::GetTextLineHeightWithSpacing() * 2), ImGuiChildFlags_None,
+                          ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         if (busy) {
-            ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
             ui::Progress(-1, (connecting ? "Connecting to " + machineTrying : "Looking for earlier sessions on " + hostImport.host).c_str());
         } else if (!machineError.empty()) {
-            ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
             ImGui::PushStyleColor(ImGuiCol_Text, machineAskSecret ? colors.yellow : colors.red);
             ImGui::TextWrapped("%s", machineError.c_str());
             ImGui::PopStyleColor();
+            if (ImGui::IsWindowHovered()) {
+                ImGui::SetTooltip("%s", machineError.c_str());
+            }
         }
+        ImGui::EndChild();
         if (done || (closeX && !sheetOpen) || (!sheetOpen && (ImGui::IsKeyPressed(ImGuiKey_Escape) ||
             (ImGui::IsMouseClicked(0) && !ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows |
                                                                  ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))))) {

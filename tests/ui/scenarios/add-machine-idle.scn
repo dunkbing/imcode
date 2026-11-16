@@ -1,0 +1,5 @@
+# the Add a machine dialog with a host typed, nothing tried yet: the size every other state keeps
+DEV="new"
+MACHINE="fake"
+INPUT="10 click 115 664;14 click 150 628;20 click 608 440;22 type x@10.255.255.1"
+FRAMES=40
