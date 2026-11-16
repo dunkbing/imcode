@@ -18,11 +18,13 @@
 #include "imshell/frames.hpp"
 #include "colors.hpp"
 #include "imshell/title_bar.hpp"
+#include "imshell/tray.hpp"
 #include "imshell/notifications.hpp"
 #include "imshell/updater.hpp"
 #include <algorithm>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include <chrono>
 #include <cctype>
 #include <cmath>
@@ -155,6 +157,46 @@ std::string ago(long long unixSeconds) {
            : s < 3600       ? std::format("{}m", s / 60)
            : s < 86400      ? std::format("{}h", s / 3600)
                             : std::format("{}d", s / 86400);
+}
+
+// the tray exists on macos and windows; linux has no icon yet, so closing there still quits
+static constexpr bool kTray =
+#ifdef __linux__
+    false;
+#else
+    true;
+#endif
+
+bool App::closeRequested() {
+    if (!kTray || !data.keepRunning || imshell::QuitRequested()) {
+        return true;
+    }
+    imshell::HideWindow();
+    return false;
+}
+
+void App::applyTray() {
+    if (!kTray || TARGET_OS_IPHONE) {
+        return;
+    }
+    if (!data.keepRunning) {
+        imshell::tray::Remove();
+        return;
+    }
+    // macos draws a template from the alpha; windows wants the colour icon
+    const EmbeddedImage* icon = findEmbeddedImage(
+#ifdef __APPLE__
+        "tray"
+#else
+        "imcode-256"
+#endif
+    );
+    imshell::tray::Set({.tooltip = "ImCode",
+                        .icon = {icon ? icon->data : nullptr, icon ? icon->size : 0},
+                        .items = {{.label = "Show ImCode", .onClick = [] { imshell::ShowWindow(); }},
+                                  {.separator = true},
+                                  {.label = "Quit ImCode", .onClick = [] { imshell::Quit(); }}},
+                        .onActivate = [] { imshell::ShowWindow(); }});
 }
 
 void App::setup() {
@@ -921,6 +963,10 @@ void App::frame() {
         frameSpan.note(std::format("cause=host-lock {:.0f} ms ({})", waited, hostLastSlow));
     }
     lastFrameMs = nowMs();
+    static bool trayMade = false;
+    if (!std::exchange(trayMade, true)) {
+        applyTray();
+    }
     for (int i = 0; !pressedSession.empty() && i < static_cast<int>(data.threads.size()); ++i) {
         if (data.threads[i]->sessionId == pressedSession) {
             select(i);
@@ -1646,7 +1692,11 @@ int main(int argc, char** argv) {
     }
     // a click on a "finished" notification opens its thread (set before the loop: a click that
     // launched the app waits for it)
-    imshell::notifications::OnPress([](const std::string& id) { app.pressedSession = id; });
+    imshell::notifications::OnPress([](const std::string& id) {
+        app.pressedSession = id;
+        imshell::ShowWindow();
+        imshell::requestFrames();
+    });
     // empty feeds (a dev build) leave it off
     imshell::updater::Start({.appName = "ImCode", .version = IMCODE_VERSION, .appcastUrl = IMCODE_APPCAST_URL,
                              .publicKey = IMCODE_UPDATE_KEY, .manifestUrl = IMCODE_MANIFEST_URL});

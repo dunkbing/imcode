@@ -823,6 +823,13 @@ void App::settingsDraw() {
         if (changed) {
             save();
         }
+#if !TARGET_OS_IPHONE && !defined(__ANDROID__) && !defined(__linux__)
+        heading("BACKGROUND", "When the window is closed");
+        if (ImGui::Checkbox("Keep ImCode running in the tray, so threads keep working", &data.keepRunning)) {
+            save();
+            applyTray();
+        }
+#endif
         break;
     }
     default: // which build this is: what to quote when something is off

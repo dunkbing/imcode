@@ -30,6 +30,7 @@ namespace Store {
         out.notifyAnswer = root.value("notifyAnswer", true);
         out.notifyFinished = root.value("notifyFinished", true);
         out.notifyOthers = root.value("notifyOthers", true);
+        out.keepRunning = root.value("keepRunning", true);
         out.machines = root.value("machines", std::vector<std::string>{});
         out.machine = root.value("machine", "");
         out.importAsked = root.value("importAsked", std::vector<std::string>{});
@@ -100,6 +101,7 @@ namespace Store {
                                    {"notifyAnswer", data.notifyAnswer},
                                    {"notifyFinished", data.notifyFinished},
                                    {"notifyOthers", data.notifyOthers},
+                                   {"keepRunning", data.keepRunning},
                                    {"machines", data.machines},
                                    {"machine", data.machine},
                                    {"importAsked", data.importAsked},

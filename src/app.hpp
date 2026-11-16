@@ -298,6 +298,8 @@ struct App : imshell::Delegate {
     void frame() override;
     bool wantsFrames() override;
     void openFile(const std::string& path) override; // dropped on the window: attached
+    bool closeRequested() override;                   // hides to the tray instead, when kept running
+    void applyTray();                                 // the tray icon follows data.keepRunning
 
     void save();
     void applyTheme(const std::string& id); // an imshell theme, kept in the saved data
