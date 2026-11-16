@@ -5,8 +5,10 @@
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 
+#ifndef _WIN32
 extern "C" int _libssh2_bcrypt_pbkdf(const char* pass, size_t passlen, const uint8_t* salt, size_t saltlen,
                                   uint8_t* key, size_t keylen, unsigned int rounds); // libssh2's own
+#endif
 
 namespace Ssh {
     namespace {
@@ -72,8 +74,13 @@ namespace Ssh {
             constexpr unsigned rounds = 16;
             uint8_t salt[16], derived[48]; // 32 key bytes and 16 for the counter
             RAND_bytes(salt, sizeof salt);
+#ifdef _WIN32
+            // libssh2.dll does not export its bcrypt kdf, so no locked keys here yet
+            if (true) {
+#else
             if (_libssh2_bcrypt_pbkdf(passphrase.data(), passphrase.size(), salt, sizeof salt, derived, sizeof derived,
                                       rounds) != 0) {
+#endif
                 error = "Could not lock the key with that passphrase.";
                 return false;
             }
