@@ -24,7 +24,7 @@ window / phone / script  --attach-->  core  --stdio-->  agent (ACP)
 ```
 
 - **core**: `imcode --core`, the same binary with no window.
-  It owns the agent processes, the threads and their transcripts, the permission prompts, the queue of messages, the machines and their ssh links, the project list, and `threads.json`.
+  It owns the agent processes, the threads and their transcripts, the permission prompts, the queue of messages, the machines and their ssh links, the project list, and `state.json`.
 - **client**: anything that draws: the desktop window, the phone, a script.
   A client keeps only what is its own: window size, panel widths, theme, focus, scroll, the open file, a draft being typed.
 - One core per machine and user.
@@ -41,8 +41,8 @@ imcode --core &                      # a core for the data folder (IMCODE_DATA_D
 ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"subscribe","params":{}}'; sleep 5 ) | imcode --connect
 ```
 
-The core takes `core.lock` in the data folder (a second one exits quietly), loads `threads.json`, and binds `core.sock` last.
-The window must not run on the same data folder at the same time yet: both would write `threads.json`.
+The core takes `core.lock` in the data folder (a second one exits quietly), loads `state.json`, and binds `core.sock` last.
+The window must not run on the same data folder at the same time yet: both would write `state.json`.
 A thread's transcript is not loaded until a client calls `thread.open`, since the agent holds it and replays it on `session/load`.
 `imcode --connect` relays stdin and stdout to the socket, so `ssh host imcode --connect` reaches a remote core.
 
@@ -72,7 +72,7 @@ The window reads `Thread` fields directly in many places (`items`, `Item&` in th
    It polls them, turns changes into events by diffing the transcript after each poll, and offers the calls below, tested in process.
 3. **`imcode --core` and `--connect`.**
    A process with no window: the lock, the socket, the loop.
-   The window does not start a core yet, so two writers never share `threads.json`.
+   The window does not start a core yet, so two writers never share `state.json`.
 4. **The window as a client.**
    It attaches to a core instead of owning threads; closing it leaves the threads running.
 5. **Remote core.**
@@ -167,11 +167,9 @@ Focus, scroll and draft text are not documents, they stay in each client.
 | a thread's turn changes (folder trees before and after) | the terminal panel (until the later phase) |
 | a transcript another client (the agent's own cli) is writing: followed and shown | |
 | earlier conversations found in the agent's history, offered once per machine | |
-| `threads.json` for all of the above | |
+| `state.json`, written by the core only | |
 
-From today's saved data: `agents`, `machines`, `projects`, `threads`, `defaults`, `options`, `importAsked`, `lastAgent` and the thread fields (`title`, `session`, `pinned`, `archived`, `updated`) belong to the core.
-`theme`, `window`, `layout` (panel sizes), `sidebarHidden`, `filter`/`filters`, `last` (the open thread) and the notify toggles belong to the client, saved by it (and later synced per device), since a phone and a desktop want different ones.
-`onboarded` is per device too.
+Saved data is two files in the data folder. `state.json`, written by the core only: `agents`, `machines`, `projects`, `threads` (`title`, `session`, `pinned`, `archived`, `updated`, ...), `defaults`, `options`, `importAsked`. `settings.json`, written by the window of each device: `theme`, `window`, `layout` (panel sizes), `sidebarHidden`, `filter`/`filters`, `last` (the open thread), `machine`, `lastAgent`, the notify toggles, `keepRunning`, `onboarded`, since a phone and a desktop want different ones. A folder with only the older `threads.json` is read once, split by the first save, and the old file is kept as `threads.json.bak`.
 
 Every thread has exactly one owner, its core.
 A second screen sees the same transcript, and either can answer a prompt: the first answer wins, the other sees it resolved.
@@ -195,7 +193,7 @@ A second screen sees the same transcript, and either can answer a prompt: the fi
 - **Saved state** is written by one writer thread that keeps only the latest copy, to a temporary file, synced and renamed, never on the thread that holds the state.
   A corrupt file is never silently reset: it is moved aside as `.bad` and the core starts with what it can read, saying so.
   A copied disk (a new machine identity) forgets live agents and starts from the saved threads.
-- **Core crashed**: the same as an update, and the next start reads the last saved `threads.json`.
+- **Core crashed**: the same as an update, and the next start reads the last saved `state.json`.
 - **Machine rebooted**: the same, once the core is started again (a launch agent or a user service, set up from Settings).
 
 ## Starting, locking and versions
@@ -207,7 +205,7 @@ A second screen sees the same transcript, and either can answer a prompt: the fi
 - **Starting.**
   A client connects; if that fails it waits on the lock, and only when it can take the lock itself (the old core is fully gone) does it start a core.
   A refused connection alone is never a reason to start one: a core that is busy or still starting would be shadowed by a second.
-  The core binds its socket last, after it has loaded `threads.json` and is ready, so no client sees a half-started core.
+  The core binds its socket last, after it has loaded `state.json` and is ready, so no client sees a half-started core.
   Allow a slow start (15 s) before reporting failure.
 - **Never unlink a live socket.**
   Before binding, try to connect; if something answers, exit.
@@ -313,7 +311,7 @@ A core started once lives for days, so its own environment goes stale: the ssh-a
 ## Open questions
 
 - How large a first snapshot a phone on a slow link can afford: page the transcript by item count or by bytes.
-- Whether `threads.json` stays the store when the core owns it alone (a single writer removes the last-writer-wins risk) or the per-thread event logs become the store and `threads.json` an index.
+- Whether `state.json` stays the store (one writer, the core) or the per-thread event logs become the store and `state.json` an index.
 - How long the per-thread log and ring are kept, and how a transcript past the ring is paged.
 - How a client chooses between several routes to one host (LAN, tailnet, ssh).
 - The exact pairing flow and scopes for a phone.
