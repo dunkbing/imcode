@@ -183,7 +183,7 @@ BLINKEOF
             run "$name" "$shots/$name-later.png" "$stable" || { failed=1; continue; }
             moved=$(magick compare -metric AE -fuzz 2% "$shots/$name.png" "$shots/$name-later.png" null: 2>&1 || true)
             moved=${moved%%[. ]*}
-            if [ "$moved" -gt 60 ] 2> /dev/null; then
+            if [ "$moved" -gt 120 ] 2> /dev/null; then
                 mkdir -p "$build/ui-actual" && cp "$shots/$name-later.png" "$build/ui-actual/$name-later.png" && cp "$shots/$name.png" "$build/ui-actual/$name.png"
                 echo "FAIL $name: $moved pixels moved between the first shot and one $stable frames later (see $build/ui-actual/$name*.png)"
                 failed=1

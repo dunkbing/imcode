@@ -5,7 +5,7 @@ MACHINES='"fake","fake2","fake3"'
 PROJECTS='[{"host":"","cwd":"@DIR@"},{"host":"fake","cwd":"/srv/a"},{"host":"fake","cwd":"/srv/b"},{"host":"fake2","cwd":"/srv/other"},{"host":"fake3","cwd":"/opt/b"}]'
 FILTERS='{"":"@DIR@","fake":"/srv/b","fake2":"/srv/missing"}'
 INPUT="10 click 115 664;14 click 110 507;20 click 115 664;24 click 110 582;30 click 115 664;34 click 110 470;40 click 115 664;44 click 110 545;50 click 115 664;54 click 110 507"
-FRAMES=70
+FRAMES=200
 EXPECT='machine=local project=p via=restore
 machine=fake project=b via=restore
 machine=fake2 project=all via=restore
