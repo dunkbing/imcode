@@ -22,7 +22,7 @@ namespace Store {
         // what the system tells the user: a thread needs an answer, a turn finished, and whether it
         // also does so for a thread that is not the open one while the window is in front
         bool notifyAnswer = true, notifyFinished = true, notifyOthers = true;
-        // closing the window hides it and the app keeps running from the tray (desktop; not linux yet)
+        // closing the window hides it and the app keeps running from the tray (desktop, when a tray icon shows)
         bool keepRunning = true;
         // panel sizes as the user dragged them: the list's width, the chat's share beside the
         // files, the file tree's width, the chat's share above the terminal

@@ -202,7 +202,7 @@ The phone is remote only: it runs no agent and keeps no project of its own. It r
 - [ ] Webhook tasks: a URL starts a run; placeholders, filters, signature check, dedupe, a delivery log ([#147](https://github.com/dunkbing/imcode/issues/147))
 - [ ] Agents start and message other threads; stop reaches the subagents ([#148](https://github.com/dunkbing/imcode/issues/148))
 - [~] Notification settings per event; background thread events announced ([#149](https://github.com/dunkbing/imcode/issues/149))
-- [~] Closing the window keeps ImCode running from a menu-bar / notification-area icon (Show / Quit), so threads keep working; Settings → Alerts turns it off. macOS checked; Windows written but untested; Linux has no tray icon yet, so closing quits there
+- [~] Closing the window keeps ImCode running from a menu-bar / notification-area icon (Show / Quit), so threads keep working; Settings → Alerts turns it off. macOS checked; Windows and Linux (StatusNotifierItem; closing quits where no tray host shows, e.g. stock GNOME) are untested
 
 ## 7. Shipping
 

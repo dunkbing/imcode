@@ -159,16 +159,9 @@ std::string ago(long long unixSeconds) {
                             : std::format("{}d", s / 86400);
 }
 
-// the tray exists on macos and windows; linux has no icon yet, so closing there still quits
-static constexpr bool kTray =
-#ifdef __linux__
-    false;
-#else
-    true;
-#endif
-
+// a tray icon must be showing, else a hidden window could not be brought back
 bool App::closeRequested() {
-    if (!kTray || !data.keepRunning || imshell::QuitRequested()) {
+    if (!data.keepRunning || imshell::QuitRequested() || !imshell::tray::Available()) {
         return true;
     }
     imshell::HideWindow();
@@ -176,7 +169,7 @@ bool App::closeRequested() {
 }
 
 void App::applyTray() {
-    if (!kTray || TARGET_OS_IPHONE) {
+    if (TARGET_OS_IPHONE) {
         return;
     }
     if (!data.keepRunning) {
