@@ -130,6 +130,13 @@ struct App : imshell::Delegate {
     std::map<std::string, std::string> machinePublic; // key name -> its public key line, for generated keys
     std::string machineNotice;       // what the key buttons did
     std::string pickError; // the machine picked in the sidebar could not be reached
+    // where each machine stands ("connecting", "connected", "failed"): from the picks, the add dialog and the reconnect check
+    struct HostLink {
+        std::string state, reason;
+    };
+    std::map<std::string, HostLink> hostLinks;
+    void setHostLink(const std::string& host, const char* state, const std::string& reason = ""); // traces a change
+    HostLink hostStatus(const std::string& host) const; // connected wins over what was last said
     bool machineDialog(bool inSettings);
     // the first time a machine is reached: its earlier agent sessions, offered as projects and threads
     struct HostImport {

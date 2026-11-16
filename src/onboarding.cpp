@@ -179,6 +179,7 @@ bool App::machineDialog(bool inSettings) {
     }
     // a machine is saved only once ssh reached it; an answer for a dialog closed meanwhile is dropped
     machineOp.check([&](MachineTry r) {
+        setHostLink(r.host, r.ok ? "connected" : "failed", r.ok ? "" : r.error.message);
         if (r.host != machineTrying) {
             return;
         }
@@ -242,6 +243,7 @@ bool App::machineDialog(bool inSettings) {
                     Ssh::rememberPassphrases(machineRemember);
                 }
                 machineTrying = host;
+                setHostLink(host, "connecting");
                 machineOp.start([host, secret = machineSecret] {
                     MachineTry out{.host = host};
                     out.ok = Ssh::session(host, secret, out.error) != nullptr;

@@ -914,6 +914,7 @@ void App::linkCheck(const char* cause) {
         return;
     }
     linkHost = host;
+    setHostLink(host, "connecting", std::string("reconnect: ") + cause);
     linkCause = cause;
     linkStartMs = static_cast<long long>(trace::nowMs());
     linkDone = false;
@@ -927,6 +928,23 @@ void App::linkCheck(const char* cause) {
     }).detach();
 }
 
+void App::setHostLink(const std::string& host, const char* state, const std::string& reason) {
+    auto& link = hostLinks[host];
+    if (link.state == state && link.reason == reason) {
+        return;
+    }
+    link = {state, reason};
+    trace::event("ssh.state", std::format("{} {} reason={}", host, state, reason));
+}
+
+App::HostLink App::hostStatus(const std::string& host) const {
+    if (Ssh::connected(host)) {
+        return {"connected", ""};
+    }
+    const auto at = hostLinks.find(host);
+    return at == hostLinks.end() ? HostLink{} : at->second;
+}
+
 void App::linkPoll() {
     if (linkBusy) {
         imshell::requestFrames(std::chrono::milliseconds(200));
@@ -937,6 +955,7 @@ void App::linkPoll() {
     linkBusy = false;
     trace::act("reconnect", std::format("cause={} host={} {} {}ms", linkCause, linkHost, linkOk ? "ready" : "failed: " + linkError,
                                         static_cast<long long>(trace::nowMs()) - linkStartMs));
+    setHostLink(linkHost, linkOk ? "connected" : "failed", linkOk ? "" : linkError);
     for (const auto& t : data.threads) {
         if (t->host == linkHost) {
             if (linkOk) {
@@ -1520,6 +1539,14 @@ void App::frame() {
         const std::string all = std::string(";") + dev + ";";
         if (frames == 5 && (all.find(";new;") != std::string::npos)) {
             newThread(project);
+        }
+        // ;link:<host>=<state>:<reason>; says where a machine stands (ui checks of the machine list)
+        for (size_t at = all.find(";link:"); frames == 5 && at != std::string::npos; at = all.find(";link:", at + 1)) {
+            const std::string spec = all.substr(at + 6, all.find(';', at + 1) - at - 6);
+            const auto eq = spec.find('='), colon = spec.find(':', eq);
+            if (eq != std::string::npos) {
+                setHostLink(spec.substr(0, eq), spec.substr(eq + 1, colon - eq - 1).c_str(), colon == std::string::npos ? "" : spec.substr(colon + 1));
+            }
         }
         if (frames == 40 && ((all.find(";palette;") != std::string::npos) || (all.find(";actions;") != std::string::npos))) {
             paletteOpen((all.find(";actions;") != std::string::npos));

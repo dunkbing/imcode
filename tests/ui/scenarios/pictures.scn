@@ -1,0 +1,5 @@
+# pictures in the files panel: JPEG, GIF, BMP and ICO show; WebP and TIFF say they cannot be shown yet
+DEV="new"
+SETUP='magick -size 120x80 gradient:red-blue a.jpg; magick -size 120x80 gradient:green-black a.gif; magick -size 120x80 gradient:yellow-blue a.bmp; magick -size 32x32 gradient:red-white a.ico; magick -size 120x80 xc:blue a.webp; magick -size 120x80 xc:red a.tif'
+INPUT="24 click 700 380;25 type hi;40 key enter;60 click 1241 19"
+FRAMES=100

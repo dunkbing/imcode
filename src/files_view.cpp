@@ -18,6 +18,7 @@
 #include <chrono>
 #include <deque>
 #include <format>
+#include <cstring>
 #include <fstream>
 #include <optional>
 
@@ -156,13 +157,81 @@ namespace {
         return out;
     }
 
+    // pictures: told by their first bytes, else by extension. the decoder (imshell) takes PNG, JPEG, GIF (first frame),
+    // BMP and TGA; an ICO is unpacked to the PNG or BMP inside it; the rest get a plain message
+    struct PictureKind {
+        const char* name = "";
+        bool decodes = false;
+    };
+    PictureKind pictureKind(const std::string& ext, const std::string& b) {
+        const auto has = [&](size_t at, const char* s) { return b.compare(at, std::strlen(s), s) == 0; };
+        if (has(0, "\x89PNG")) return {"PNG", true};
+        if (has(0, "\xFF\xD8\xFF")) return {"JPEG", true};
+        if (has(0, "GIF8")) return {"GIF", true};
+        if (has(0, "BM") && ext == ".bmp") return {"BMP", true};
+        if (b.size() >= 6 && b.compare(0, 4, std::string("\0\0\1\0", 4)) == 0 && ext == ".ico") return {"ICO", true};
+        if (has(0, "RIFF") && b.size() > 12 && has(8, "WEBP")) return {"WebP", false};
+        if (has(0, "II*") || has(0, "MM")) {
+            if (ext == ".tif" || ext == ".tiff") return {"TIFF", false};
+        }
+        if (b.size() > 12 && has(4, "ftyp")) {
+            if (has(8, "avif") || has(8, "avis")) return {"AVIF", false};
+            if (has(8, "heic") || has(8, "heix") || has(8, "mif1")) return {"HEIC", false};
+        }
+        if (ext == ".tga") return {"TGA", true}; // no signature
+        return {};
+    }
+    bool pictureExtension(const std::string& ext) {
+        for (const char* e : {".png", ".jpg", ".jpeg", ".jpe", ".gif", ".bmp", ".tga", ".ico", ".webp", ".tif", ".tiff", ".heic", ".heif", ".avif"}) {
+            if (ext == e) return true;
+        }
+        return false;
+    }
+    // the largest picture of an ICO as a PNG or BMP file the decoder takes (a BMP inside an ICO has no file header, a
+    // doubled height for its mask, and the mask after the colours); empty when it holds nothing usable
+    std::string unpackIco(const std::string& ico) {
+        const auto u16 = [&](size_t at) { return at + 2 <= ico.size() ? static_cast<unsigned>(static_cast<unsigned char>(ico[at]) | static_cast<unsigned char>(ico[at + 1]) << 8) : 0u; };
+        const auto u32 = [&](size_t at) { return u16(at) | u16(at + 2) << 16; };
+        size_t bestAt = 0, bestSize = 0;
+        for (unsigned i = 0, n = std::min(u16(4), 64u); i < n; ++i) {
+            const size_t entry = 6 + 16 * i, size = u32(entry + 8), offset = u32(entry + 12);
+            if (size > bestSize && offset + size <= ico.size()) {
+                bestSize = size, bestAt = offset;
+            }
+        }
+        if (bestSize < 16) {
+            return {};
+        }
+        std::string image = ico.substr(bestAt, bestSize);
+        if (image.starts_with("\x89PNG")) {
+            return image;
+        }
+        if (image.size() < 40 || u32(bestAt) != 40) {
+            return {};
+        }
+        const unsigned width = u32(bestAt + 4), height = u32(bestAt + 8) / 2, bits = u16(bestAt + 14), used = u32(bestAt + 32);
+        const unsigned palette = bits <= 8 ? (used ? used : 1u << bits) * 4 : 0;
+        std::string bmp = "BM";
+        const auto put32 = [&](std::string& s, unsigned v) { for (int k = 0; k < 4; ++k) s.push_back(static_cast<char>(v >> (8 * k) & 0xFF)); };
+        put32(bmp, static_cast<unsigned>(14 + image.size()));
+        put32(bmp, 0);
+        put32(bmp, 14 + 40 + palette);
+        for (int k = 0; k < 4; ++k) image[8 + k] = static_cast<char>(height >> (8 * k) & 0xFF);
+        (void)width;
+        return bmp + image;
+    }
+
     Files::Doc read(const std::string& host, const std::string& cwd, const std::string& path, int epoch) {
         Files::Doc doc;
         doc.epoch = epoch;
         doc.path = path;
         const std::string full = under(cwd, path);
-        // shortcut: png only (what imshell decodes); other pictures still read as binary
-        const bool picture = fs::path(path).extension() == ".png";
+        const std::string ext = [&] {
+            std::string e = fs::path(path).extension().string();
+            std::ranges::transform(e, e.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return e;
+        }();
+        const bool picture = pictureExtension(ext); // confirmed by the first bytes below
         const size_t maxBytes = picture ? 16u << 20 : textBytes;
         // one byte over the limit tells a larger file from one that just fits
         if (!host.empty()) {
@@ -184,9 +253,20 @@ namespace {
         } else if (picture && doc.text.size() > maxBytes) {
             doc.text.clear();
             doc.note = "A picture larger than 16 MB: not shown.";
-        } else if (picture && doc.text.starts_with("\x89PNG")) {
-            doc.image = std::move(doc.text);
-            doc.text.clear();
+        } else if (const PictureKind kind = pictureKind(ext, doc.text); picture || kind.name[0]) {
+            if (!kind.name[0]) {
+                doc.text.clear();
+                doc.note = "Not a picture, or a damaged one: not shown.";
+            } else if (!kind.decodes) {
+                doc.text.clear();
+                doc.note = std::string(kind.name) + " pictures cannot be shown yet.";
+            } else if (std::string bytes = std::string(kind.name) == "ICO" ? unpackIco(doc.text) : std::move(doc.text); bytes.empty()) {
+                doc.text.clear();
+                doc.note = "This icon could not be read.";
+            } else {
+                doc.image = std::move(bytes);
+                doc.text.clear();
+            }
         } else if (doc.text.substr(0, 8192).find('\0') != std::string::npos) {
             doc.text.clear();
             doc.note = "A binary file: not shown.";
@@ -621,7 +701,7 @@ bool App::filesPanel(Thread& t, bool beside) {
                                                    static_cast<float>(f.pictureHeight) * scale));
                     ImGui::TextColored(colors.overlay0, "%d x %d", f.pictureWidth, f.pictureHeight);
                 } else {
-                    ImGui::TextColored(colors.yellow, "This picture could not be read.");
+                    ImGui::TextColored(colors.yellow, "This picture could not be decoded (damaged, or larger than 64 million pixels).");
                 }
             } else if (f.doc.lines.size() > 1) {
                 code(f);

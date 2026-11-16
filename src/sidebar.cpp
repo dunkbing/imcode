@@ -6,6 +6,7 @@
 
 #include "imshell/button.hpp"
 #include "imshell/components.hpp"
+#include "imshell/spinner.hpp"
 #include "colors.hpp"
 #include <algorithm>
 #include <chrono>
@@ -308,6 +309,7 @@ void App::sidebar() {
     // the working machine: the list shows its threads, new threads start there
     ImGui::SameLine();
     pickOp.check([&](MachineTry r) {
+        setHostLink(r.host, r.ok ? "connected" : "failed", r.ok ? "" : r.error.message);
         if (r.host != data.machine) {
             return; // another one was picked meanwhile
         }
@@ -329,8 +331,14 @@ void App::sidebar() {
         ImGui::OpenPopup("machines");
     }
     const ImVec2 machineMin = ImGui::GetItemRectMin();
+    const HostLink machineLink = away ? hostStatus(data.machine) : HostLink{"connected", ""};
+    if (away) { // the link state at the button's corner (no room is taken: the label keeps its width)
+        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(ImGui::GetItemRectMax().x - 5, machineMin.y + 6), 3,
+                                                    ImGui::GetColorU32(machineLink.state == "connected" ? colors.green : machineLink.state == "failed" ? colors.red : colors.overlay1));
+    }
     if (ImGui::IsItemHovered()) {
-        tip(pickOp.isRunning() ? "Connecting..." : "Working machine");
+        tip("%s", machineLink.state == "failed" ? ("Cannot reach " + data.machine + ": " + machineLink.reason + ". Open to retry.").c_str()
+                  : pickOp.isRunning() || machineLink.state == "connecting" ? "Connecting..." : "Working machine");
     }
     ImGui::SetNextWindowPos(ImVec2(machineMin.x, machineMin.y - 6), ImGuiCond_Always, ImVec2(0, 1));
     ImGui::SetNextWindowSize(ImVec2(TARGET_OS_IPHONE ? std::min(320.0f, ImGui::GetIO().DisplaySize.x - 16) : 260.0f, 0));
@@ -345,8 +353,10 @@ void App::sidebar() {
             ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.2f); // a larger list for a finger
         }
         const float line = ImGui::GetTextLineHeight();
-        // one row: a server icon, the name, a dot while connected, a check on the working one
-        auto row = [&](const std::string& id, const char* icon, const std::string& name, bool chosen, int dot) {
+        // one row: a server icon, the name, its link state in a fixed column (grey idle, spinner connecting, green connected,
+        // red failed with Retry; the reason on hover), a check on the working one. clicking a failed one tries it again
+        auto row = [&](const std::string& id, const char* icon, const std::string& name, bool chosen, const char* host = nullptr) {
+            const ImVec2 screen = ImGui::GetCursorScreenPos();
             const ImVec2 at = ImGui::GetCursorPos();
             const float width = ImGui::GetContentRegionAvail().x;
             const bool clicked = rowButton(("##m" + id).c_str(), chosen, line + 12);
@@ -354,11 +364,24 @@ void App::sidebar() {
             ImGui::SetCursorPos(ImVec2(at.x + 10, at.y + 6));
             ImGui::TextColored(colors.subtext0, "%s", icon);
             ImGui::SameLine(at.x + 38);
-            ImGui::TextUnformatted(name.c_str());
-            if (dot >= 0) {
-                const ImVec2 end = ImGui::GetItemRectMax();
-                ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(end.x + 10, end.y - line * 0.5f), 3,
-                                                            ImGui::GetColorU32(dot ? colors.green : colors.surface2));
+            ImGui::TextUnformatted((host ? cut(name, 16) : name).c_str());
+            if (host) {
+                const HostLink link = hostStatus(host);
+                const ImVec2 mid(screen.x + width - 44, screen.y + (line + 12) * 0.5f);
+                ImDrawList* draw = ImGui::GetWindowDrawList();
+                if (link.state == "connecting") {
+                    imshell::SpinnerOverlay(draw, mid, 5, 1.5f, ImGui::GetColorU32(colors.overlay1));
+                    imshell::requestFrames(std::chrono::milliseconds(100));
+                } else {
+                    draw->AddCircleFilled(mid, 3.5f, ImGui::GetColorU32(link.state == "connected" ? colors.green : link.state == "failed" ? colors.red : colors.surface2));
+                }
+                if (link.state == "failed") {
+                    const float w = ImGui::CalcTextSize("Retry").x;
+                    draw->AddText(ImVec2(mid.x - 10 - w, screen.y + 6), ImGui::GetColorU32(colors.red), "Retry");
+                }
+                if (ImGui::IsMouseHoveringRect(screen, ImVec2(screen.x + width, screen.y + line + 12))) {
+                    tip("%s", link.state == "connected" ? "Connected" : link.state == "connecting" ? "Connecting..." : link.state == "failed" ? ("Failed: " + link.reason + ". Click to retry.").c_str() : "Not connected yet: click to connect");
+                }
             }
             if (chosen) {
                 ImGui::SetCursorPos(ImVec2(at.x + width - 24, at.y + 6));
@@ -368,18 +391,18 @@ void App::sidebar() {
             ImGui::Dummy(ImVec2(0, 0)); // imgui wants an item after a cursor move
             return clicked;
         };
-        if (!TARGET_OS_IPHONE && row("local", ICON_FA_LAPTOP, "This computer", !away, -1)) { // a phone has no local projects
+        if (!TARGET_OS_IPHONE && row("local", ICON_FA_LAPTOP, "This computer", !away)) { // a phone has no local projects
             selectMachine("");
             ImGui::CloseCurrentPopup();
         }
         for (const auto& host : machineHosts()) {
-            if (row("h" + host, ICON_FA_SERVER, host, host == data.machine, Ssh::connected(host))) {
+            if (row("h" + host, ICON_FA_SERVER, host, host == data.machine, host.c_str())) {
                 selectMachine(host);
                 ImGui::CloseCurrentPopup();
             }
         }
         ImGui::Separator();
-        if (row("add", ICON_FA_PLUS, "Add a machine...", false, -1)) {
+        if (row("add", ICON_FA_PLUS, "Add a machine...", false)) {
             machineAdding = machineFocus = true;
             machineError.clear();
             machineAskSecret = false;
@@ -474,6 +497,7 @@ void App::selectMachine(const std::string& host) {
     project = filterProject >= 0 ? filterProject : projectOn(host); // -1: new threads ask for a folder there
     save();
     if (!host.empty() && !Ssh::connected(host) && !pickOp.isRunning()) {
+        setHostLink(host, "connecting");
         pickOp.start([host] {
             MachineTry out{.host = host};
             out.ok = Ssh::session(host, "", out.error) != nullptr;

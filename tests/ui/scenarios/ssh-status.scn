@@ -1,0 +1,7 @@
+# the machine list: a failed machine has a red dot in the fixed column, "Retry" and the reason on hover; one not tried is grey
+DEV="new;link:fake=failed:Connection refused"
+MACHINES='"fake","fake2"'
+PROJECTS='[{"host":"","cwd":"@DIR@"},{"host":"fake","cwd":"/srv/a"},{"host":"fake2","cwd":"/srv/other"}]'
+INPUT="10 click 115 664"
+FRAMES=40
+EXPECT='ssh.state  fake failed reason=Connection refused'
