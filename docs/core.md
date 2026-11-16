@@ -46,6 +46,21 @@ The window must not run on the same data folder at the same time yet: both would
 A thread's transcript is not loaded until a client calls `thread.open`, since the agent holds it and replays it on `session/load`.
 `imcode --connect` relays stdin and stdout to the socket, so `ssh host imcode --connect` reaches a remote core.
 
+## Quitting and stopping
+
+Quitting the window leaves the core running, with its agents, local or on a remote host.
+Opening the window again attaches to it at once.
+Stopping the background is a separate, explicit action:
+
+- **macOS:** the Dock icon's menu has **Close Background**, which asks the core to save and exit, and quits the window too.
+  With the window closed and the core still running, the Dock icon (or the tray) shows the same menu, so there is always a way to stop it.
+- **Linux and Windows:** the tray menu has the same item.
+- **Anywhere:** `imcode --stop` asks the core to save and exit (`server.stop`), and returns when it is gone.
+- A remote core is stopped the same way, through its connection, from the machine's menu in the window.
+- Stopping asks for no confirmation unless a turn is running, then it says how many.
+- Logging out or shutting down ends the core like any other process, and the next start restores the threads from the saved state.
+- A setting, **Keep working in the background** (on by default, replacing today's tray option), turns this off: quitting then stops the core as it does today.
+
 ## Phases
 
 Order matters: the core is built as a second consumer of `Thread` first, and the window moves onto it only once it is proven.

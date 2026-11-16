@@ -1782,10 +1782,11 @@ bool imcodeCreateShell() {
 int main(int argc, char** argv) {
 #if !TARGET_OS_IPHONE
     // a core without a window, or the relay to one (docs/core.md)
-    if (argc > 1 && (std::string_view(argv[1]) == "--core" || std::string_view(argv[1]) == "--connect")) {
+    if (argc > 1 && (std::string_view(argv[1]) == "--core" || std::string_view(argv[1]) == "--connect" || std::string_view(argv[1]) == "--stop")) {
         const char* dataDir = std::getenv("IMCODE_DATA_DIR");
         const std::filesystem::path dir = dataDir ? dataDir : imshell::DataDir("imcode");
-        return std::string_view(argv[1]) == "--core" ? CoreServer::run(dir) : CoreServer::connect(dir);
+        const std::string_view mode = argv[1];
+        return mode == "--core" ? CoreServer::run(dir) : mode == "--stop" ? CoreServer::stop(dir) : CoreServer::connect(dir);
     }
 #endif
     imshell::Config config;

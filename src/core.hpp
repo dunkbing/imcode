@@ -28,6 +28,8 @@ public:
     void poll(); // once per tick: the threads run, what changed becomes events
     // true once after something worth saving changed (a thread, the list)
     bool takeChanged() { return std::exchange(changed_, false); }
+    // a client asked the core to stop (server.stop): the process saves and exits
+    [[nodiscard]] bool stopRequested() const { return stop_; }
     [[nodiscard]] bool anyBusy() const;
 
     static constexpr size_t kQueueLimit = 2048; // lines per client; past it the client resubscribes
@@ -59,4 +61,5 @@ private:
     ClientId nextClient_ = 1;
     int nextThread_ = 1;
     bool changed_ = false;
+    bool stop_ = false;
 };

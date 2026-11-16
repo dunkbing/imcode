@@ -238,6 +238,10 @@ json Core::call(Client& client, const std::string& method, const json& params) {
         changed_ = true;
         return {{"thread", ids_[data_.threads.back().get()]}};
     }
+    if (method == "server.stop") {
+        stop_ = true;
+        return json::object();
+    }
     Thread& t = need(params);
     if (method == "thread.open") {
         t.open();

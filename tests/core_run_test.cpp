@@ -101,6 +101,10 @@ int main(int argc, char** argv) {
     CHECK(std::ranges::any_of(lines, [](const std::string& l) { return l.find("\"created\"") != std::string::npos; }));
     CHECK(rpc(core, a, "thread.archive", {{"thread", "t2"}})["result"].is_object() && data.threads[1]->archived);
 
+    // a stop is asked for, not done: the process saves and leaves
+    CHECK(!core.stopRequested());
+    CHECK(rpc(core, a, "server.stop")["result"].is_object() && core.stopRequested());
+
     std::printf(failed ? "core run test: %d failed\n" : "core run test: ok\n", failed);
     return failed ? 1 : 0;
 }

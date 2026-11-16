@@ -11,6 +11,9 @@ namespace CoreServer {
         std::fprintf(stderr, "imcode: the core runs on macOS and Linux only\n");
         return 2;
     }
+    int stop(const std::filesystem::path&) {
+        return 2;
+    }
     int connect(const std::filesystem::path&) {
         return run({});
     }
@@ -157,7 +160,7 @@ namespace CoreServer {
         bool dirty = false;
         auto lastSave = std::chrono::steady_clock::now();
         constexpr size_t kOutLimit = 8u << 20; // a client this far behind is dropped; it resumes
-        while (!stopRequested) {
+        while (!stopRequested && !core.stopRequested()) {
             std::vector<pollfd> fds{{listenFd, POLLIN, 0}};
             for (const auto& c : conns) {
                 fds.push_back({c.fd, static_cast<short>(POLLIN | (c.out.empty() ? 0 : POLLOUT)), 0});
@@ -216,6 +219,26 @@ namespace CoreServer {
         }
         unlink(sock.c_str());
         trace::event("core.stop", "");
+        return 0;
+    }
+
+
+    int stop(const std::filesystem::path& dir) {
+        const std::string sock = socketPath(dir);
+        const int fd = dial(sock);
+        if (fd < 0) {
+            std::fprintf(stderr, "imcode: no core is running for %s\n", dir.c_str());
+            return 0; // already stopped is stopped
+        }
+        const std::string request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server.stop\",\"params\":{}}\n";
+        if (write(fd, request.data(), request.size()) < 0) {
+            close(fd);
+            return 1;
+        }
+        char buf[256];
+        while (read(fd, buf, sizeof buf) > 0) { // until it closes: it saved and left
+        }
+        close(fd);
         return 0;
     }
 
