@@ -538,16 +538,15 @@ int App::addProject(const std::string& host, const std::string& cwd) {
     return static_cast<int>(it - data.projects.begin());
 }
 
-void App::newThread(int projectIndex, std::string agentId) {
-    trace::event("new-thread", std::format("project={} agent={}", projectIndex, agentId));
+void App::newThread(int projectIndex, std::string agentId, const char* via) {
     if (projectIndex < 0 || projectIndex >= static_cast<int>(data.projects.size())) {
         paletteOpen(); // a thread needs a folder first
         return;
     }
     const auto on = agentsOn();
     if (agentId.empty()) {
-        // the agent of the thread being left, else the first one turned on
-        agentId = current >= 0 ? data.threads[current]->agentId : on.front()->id;
+        // the last agent used (picked in the title bar or started with), else the first one turned on
+        agentId = std::ranges::any_of(on, [&](const AcpAgentDef* d) { return d->id == data.lastAgent; }) ? data.lastAgent : on.front()->id;
     }
     const Store::Project p = data.projects[projectIndex];
     if (p.host != data.machine) { // the thread's machine becomes the working one, so it shows in the list
@@ -558,6 +557,9 @@ void App::newThread(int projectIndex, std::string agentId) {
         }
         save();
     }
+    trace::act("new-thread", std::format("agent={} via={}", agentId, via));
+    data.lastAgent = agentId;
+    save();
     dropDraft();
     data.threads.push_back(std::make_unique<Thread>(p.cwd, agentId, p.host));
     data.threads.back()->wanted = data.defaults[agentId];
@@ -1581,9 +1583,6 @@ void App::frame() {
     changesDraw(changes, false);
     if (switchProjectTo >= 0) {
         newThread(std::exchange(switchProjectTo, -1));
-    }
-    if (!switchAgentTo.empty()) {
-        newThread(project, std::exchange(switchAgentTo, {}));
     }
     ImGui::End();
     // linux finds updates quietly (macos and windows prompt by themselves): say so once

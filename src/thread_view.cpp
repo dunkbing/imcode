@@ -536,9 +536,12 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
 
 // the input in a rounded box, with the agent/model picker and send inside it
 // the input's height: three lines, growing with the wrapped text up to eight
+// the box's inner padding and the gap between the text and the toolbar: fixed pixels, so nothing shifts on resize
+constexpr float kComposerPadX = 12, kComposerPadY = 9, kComposerGap = 6;
+constexpr float kComposerChrome = 2 * kComposerPadY + kComposerGap; // what the box adds to the input and the toolbar row
 static float composerInputHeight(const char* text, float width) {
     const float line = ImGui::GetTextLineHeight();
-    const float wrap = width - 2 * ImGui::GetStyle().WindowPadding.x - 2 * ImGui::GetStyle().FramePadding.x;
+    const float wrap = width - 2 * kComposerPadX - 2; // the text starts at the box's padding, no frame padding
     const float need = ImGui::CalcTextSize(text, nullptr, false, wrap).y + line; // a spare line: no jump on wrap
     return std::clamp(need, line * 3, line * 8);
 }
@@ -553,10 +556,11 @@ void App::composer(Thread& t, float width) {
     ImGui::PushStyleColor(ImGuiCol_Border, colors.surface1);
     // a thin outline: the theme gives child windows none. read when the window begins
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1);
-    ImGui::BeginChild("composer", ImVec2(width, inputHeight + button + 34),
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(kComposerPadX, kComposerPadY)); // read when the window begins
+    ImGui::BeginChild("composer", ImVec2(width, inputHeight + button + kComposerChrome),
                       ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(2); // the padding and the border size
     composerMin = ImGui::GetWindowPos();
     composerMax = ImVec2(composerMin.x + ImGui::GetWindowWidth(), composerMin.y + ImGui::GetWindowHeight());
     composerFrame = ImGui::GetFrameCount();
@@ -641,6 +645,7 @@ void App::composer(Thread& t, float width) {
     ImGui::BeginDisabled(t.watching());
     const bool enterNow = ImGui::IsKeyPressed(ImGuiKey_Enter, false);
     const std::string before = enterNow ? input : "";
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0)); // the text starts at the box's own padding
     bool send = ImGui::InputTextMultiline(
         "##input", input, sizeof(input), ImVec2(-FLT_MIN, inputHeight),
         ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CtrlEnterForNewLine |
@@ -656,6 +661,7 @@ void App::composer(Thread& t, float width) {
             return 0;
         },
         &picker);
+    ImGui::PopStyleVar();
     // to find why enter does nothing: every press while the field is active, and what it did
     // (a press that sends deactivates the field in the same frame: active is false then)
     if (enterNow) {
@@ -815,7 +821,7 @@ void App::composer(Thread& t, float width) {
     }
     if (!input[0] && !t.watching()) {
         const ImVec2 after = ImGui::GetCursorPos();
-        const ImVec2 pad = ImGui::GetStyle().FramePadding;
+        const ImVec2 pad(0, 0);
         ImGui::SetCursorPos(ImVec2(inputAt.x + pad.x, inputAt.y + pad.y));
         ImGui::TextColored(colors.overlay1, "%s", (def ? "Message " + def->name + " agent" : std::string("Message agent")).c_str());
         ImGui::SetCursorPos(after);
@@ -825,6 +831,8 @@ void App::composer(Thread& t, float width) {
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
+    // the glyph (not its square) lines up with the text above
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() - (button - ImGui::CalcTextSize(ICON_FA_PAPERCLIP).x) * 0.5f);
     if (ImGui::Button(ICON_FA_PAPERCLIP, ImVec2(button, button))) {
         imshell::OpenDialog({.multiple = true}, [this](const std::vector<std::string>& paths) {
             trace::act("attach-file", std::format("files={} via=paperclip", paths.size()));
@@ -963,7 +971,7 @@ void App::composer(Thread& t, float width) {
     // above the button, right edges aligned; plain panes, not the composer's rounded box
     // kept inside the window when it is narrower than the popup
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float popupWidth = std::min(600.0f, viewport->WorkSize.x - 16);
+    const float popupWidth = std::min(480.0f, viewport->WorkSize.x - 16);
     ImGui::SetNextWindowSize(ImVec2(popupWidth, 0));
     ImGui::SetNextWindowPos(ImVec2(std::clamp(ImGui::GetItemRectMax().x, viewport->WorkPos.x + 8 + popupWidth,
                                               viewport->WorkPos.x + viewport->WorkSize.x - 8),
@@ -979,20 +987,8 @@ void App::composer(Thread& t, float width) {
     ImGui::PopStyleColor();
     if (modelsOpen) {
         static char filter[64] = {};
-        // agents; models of this thread's agent; its other settings
-        ImGui::BeginChild("agents", ImVec2(ImGui::GetContentRegionAvail().x * 0.27f, 300));
-        ImGui::TextColored(colors.subtext0, "Agent");
-        for (const AcpAgentDef* agent : agentsOn()) {
-            if (pickRow(agent->id, agent->name, agent->id == t.agentId,
-                        [&] { agentIcon(agent->id); }) &&
-                agent->id != t.agentId) {
-                switchAgentTo = agent->id; // a thread keeps its agent: this starts a new one
-                ImGui::CloseCurrentPopup();
-            }
-        }
-        ImGui::EndChild();
-        ImGui::SameLine();
-        ImGui::BeginChild("models", ImVec2(ImGui::GetContentRegionAvail().x * 0.58f, 300));
+        // models of this thread's agent (which is fixed once it starts: new threads pick theirs in the title bar); its other settings
+        ImGui::BeginChild("models", ImVec2(ImGui::GetContentRegionAvail().x * 0.6f, 300));
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputTextWithHint("##filter", ICON_FA_MAGNIFYING_GLASS "  Search models", filter,
                                  sizeof(filter));
@@ -1476,7 +1472,7 @@ void App::threadBody(Thread& t) {
     const Pads pads = panelPads();
     const float width = avail.x - pads.left - pads.right; // fills the panel between its fixed paddings
     const float left = pads.left;
-    const float composerHeight = composerInputHeight(input, width) + ImGui::GetFrameHeight() + 34;
+    const float composerHeight = composerInputHeight(input, width) + ImGui::GetFrameHeight() + kComposerChrome;
 
     if (t.items.empty() && !t.busy() && (t.sessionId.empty() || t.newSession())) {
         // nothing said yet (a saved thread is on its way: its composer stays at the bottom): the question and the composer in the middle
@@ -1571,7 +1567,7 @@ void App::threadBody(Thread& t) {
     }
     // a composer taller than its one-box minimum grows over the end of the transcript rather than
     // shrinking it, so the text above does not move while typing (shortcut: not with queued rows or files)
-    const float grown = queued > 0 ? 0.0f : composerHeight - (composerInputHeight("", width) + ImGui::GetFrameHeight() + 34);
+    const float grown = queued > 0 ? 0.0f : composerHeight - (composerInputHeight("", width) + ImGui::GetFrameHeight() + kComposerChrome);
     // the scrollbar is a thin strip at the panel's edge, in the margin beside the text: the child reaches
     // over the window's padding to the pad the others keep, so the text is not narrowed by it (or pushed
     // past it, which let the transcript scroll sideways)

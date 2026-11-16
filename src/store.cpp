@@ -26,6 +26,7 @@ namespace Store {
         out.lastSession = root.value("last", "");
         out.filter = {root.value("filterHost", ""), root.value("filterCwd", "")};
         out.filters = root.value("filters", std::map<std::string, std::string>{});
+        out.lastAgent = root.value("lastAgent", "");
         if (!out.filter.cwd.empty() && !out.filters.contains(out.filter.host)) {
             out.filters[out.filter.host] = out.filter.cwd; // from before the filter was kept per machine
         }
@@ -101,6 +102,7 @@ namespace Store {
                                    {"filterHost", data.filter.host},
                                    {"filterCwd", data.filter.cwd},
                                    {"filters", data.filters},
+                                   {"lastAgent", data.lastAgent},
                                    {"theme", data.theme},
                                    {"sidebarHidden", data.sidebarHidden},
                                    {"notifyAnswer", data.notifyAnswer},

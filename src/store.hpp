@@ -21,6 +21,7 @@ namespace Store {
         std::string theme = "tokyo-night"; // an imshell theme id
         // the project each machine was last filtered to: its folder, "" = all projects (key: the host, "" = this computer)
         std::map<std::string, std::string> filters;
+        std::string lastAgent; // the agent a new thread starts with (the last one picked or used)
         // what the system tells the user: a thread needs an answer, a turn finished, and whether it
         // also does so for a thread that is not the open one while the window is in front
         bool notifyAnswer = true, notifyFinished = true, notifyOthers = true;

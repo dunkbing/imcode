@@ -391,7 +391,7 @@ void App::paletteDraw() {
             } else if (targets[picked] == settingsRow) {
                 settingsWant = true;
             } else if (targets[picked] >= 0) {
-                newThread(targets[picked]);
+                newThread(targets[picked], "", "palette");
             } else {
                 select(-2 - targets[picked]);
             }
@@ -425,7 +425,7 @@ void App::paletteDraw() {
         } else if (add) {
             const int index = addProject(p.host, p.dir);
             close = true;
-            newThread(index);
+            newThread(index, "", "palette");
         } else if (enter && (p.query.starts_with("/") || p.query.starts_with("~"))) {
             paletteGo(p.host, p.query); // a typed path
             p.focus = true;

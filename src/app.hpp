@@ -161,7 +161,6 @@ struct App : imshell::Delegate {
     ImFont* phoneBold = nullptr;
     bool devOpenModels = false; // ui checks: open the model popup once
     bool devModeSet = false;    // ui checks: ;mode:<value>; applied
-    std::string switchAgentTo; // picked in the model popup: applied after the frame's ui
     // a shell per thread in its folder, started when its panel is first shown
     std::map<const Thread*, std::unique_ptr<Terminal>> terminals;
     // per thread: the runs of tool calls opened (by their first item), and when the running turn began
@@ -313,7 +312,7 @@ struct App : imshell::Delegate {
     void select(int index);
     void dropDraft(); // a thread nothing was sent to is not kept
     int addProject(const std::string& host, const std::string& cwd);
-    void newThread(int projectIndex, std::string agentId = "");
+    void newThread(int projectIndex, std::string agentId = "", const char* via = "click"); // no agent: the last one used
 
     void onboarding();
     void agentRows(bool narrow);
@@ -401,7 +400,8 @@ struct App : imshell::Delegate {
     std::string hostLastSlow ="(nothing slow yet)"; // under hostMutex: what the host thread last spent time on
     void traceState();    // the session as act/state/res lines in the trace log
     void sidebarButtons(); // project filter, add project, new thread: in the title bar
-    bool barButton(const char* icon, bool on, bool hideIcon = false); // a flat title-bar button
+    bool barButton(const char* icon, bool on, bool hideIcon = false, float width = 0); // a flat title-bar button
+    void newThreadMenu(ImVec2 below); // the agents a new thread can start with
     bool sidebarToggle(bool shown); // the sidebar glyph: a window with a left pane, filled while the list shows
 
     // the composer's picker: the agent's commands after "/", the project's files after "@"

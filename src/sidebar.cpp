@@ -483,14 +483,14 @@ void App::selectMachine(const std::string& host) {
 }
 
 // a flat button for the title bar: room around the icon, filled while what it opens is open
-bool App::barButton(const char* icon, bool on, bool hideIcon) {
+bool App::barButton(const char* icon, bool on, bool hideIcon, float width) {
     const Colors colors = themeColors();
     ImGui::PushStyleColor(ImGuiCol_Button, on ? colors.surface1 : ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, colors.surface0);
     ImGui::PushStyleColor(ImGuiCol_Text, hideIcon ? ImVec4(0, 0, 0, 0) : on ? colors.text : colors.subtext0);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, Round::Row);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
-    const bool pressed = ImGui::Button(icon, barButtonSize());
+    const bool pressed = ImGui::Button(icon, width > 0 ? ImVec2(width, barButtonSize().y) : barButtonSize());
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(3);
     return pressed;
@@ -614,11 +614,60 @@ void App::sidebarButtons() {
     if (ImGui::IsItemHovered()) {
         tip("Add project");
     }
+    // a click starts a thread with the last agent used; the chevron, a right click or option-click picks another
     ImGui::SameLine(0, 6);
-    if (barButton(ICON_FA_PEN_TO_SQUARE, false)) {
+    const bool newClicked = barButton(ICON_FA_PEN_TO_SQUARE, false);
+    const ImVec2 penMin = ImGui::GetItemRectMin();
+    const bool menuAsked = (newClicked && ImGui::GetIO().KeyAlt) || ImGui::IsItemClicked(ImGuiMouseButton_Right);
+    if (newClicked && !menuAsked) {
         newThread(project);
     }
     if (ImGui::IsItemHovered()) {
         tip("New thread");
     }
+    ImGui::SameLine(0, 0);
+    const bool chevron = barButton(ICON_FA_ANGLE_DOWN, false, false, TARGET_OS_IPHONE ? 22.0f : 16.0f);
+    if (ImGui::IsItemHovered()) {
+        tip("New thread with another agent");
+    }
+    if (chevron || menuAsked) {
+        ImGui::OpenPopup("newAgent");
+    }
+    newThreadMenu(ImVec2(penMin.x, ImGui::GetItemRectMax().y + 6));
+}
+
+void App::newThreadMenu(ImVec2 below) {
+    const Colors colors = themeColors();
+    const float width = std::min(260.0f, ImGui::GetIO().DisplaySize.x - 16);
+    ImGui::SetNextWindowPos(ImVec2(std::clamp(below.x, 8.0f, ImGui::GetIO().DisplaySize.x - width - 8), below.y));
+    ImGui::SetNextWindowSize(ImVec2(width, 0));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, colors.mantle);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6, 6));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, Round::Dialog);
+    const bool open = ImGui::BeginPopup("newAgent");
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor();
+    if (!open) {
+        return;
+    }
+    const auto& catalog = AcpAgents::catalog();
+    const auto on = agentsOn();
+    const std::string last = std::ranges::any_of(on, [&](const AcpAgentDef* d) { return d->id == data.lastAgent; }) ? data.lastAgent : on.front()->id;
+    for (const AcpAgentDef* agent : on) {
+        const size_t index = static_cast<size_t>(agent - catalog.data());
+        // only this computer is known: an agent that is not set up yet starts a download when it is picked; elsewhere none is known
+        const bool missing = data.machine.empty() && scanned && index < scan.ready.size() && !scan.ready[index];
+        const float height = ImGui::GetFrameHeight() + 4;
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        if (ImGui::Selectable(("##a" + agent->id).c_str(), false, ImGuiSelectableFlags_None, ImVec2(0, height))) {
+            newThread(project, agent->id, "menu");
+        }
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        agentIconAt(agent->id, ImVec2(at.x + 6, std::floor(at.y + (height - 16) * 0.5f)), 16);
+        const float textY = at.y + (height - ImGui::GetTextLineHeight()) * 0.5f;
+        draw->AddText(ImVec2(at.x + 30, textY), ImGui::GetColorU32(missing ? colors.overlay1 : colors.text), agent->name.c_str());
+        const char* tail = agent->id == last ? ICON_FA_CHECK : missing ? "sets up first" : "";
+        draw->AddText(ImVec2(at.x + width - 12 - ImGui::CalcTextSize(tail).x - 6, textY), ImGui::GetColorU32(colors.overlay1), tail);
+    }
+    ImGui::EndPopup();
 }
