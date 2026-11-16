@@ -122,7 +122,7 @@ namespace CoreServer {
         History::setCacheDir(dir / "remote-cache");
         trace::open(dir);
         trace::event("core.start", std::format("data={}", dir.string()));
-        const auto file = dir / "threads.json";
+        const auto file = dir;
         Store::Data data = Store::load(file);
         Core core(data, newInstance());
 
@@ -154,7 +154,7 @@ namespace CoreServer {
             conns.erase(conns.begin() + static_cast<std::ptrdiff_t>(i));
         };
         auto save = [&] {
-            Store::save(file, data);
+            Store::saveState(file, data); // settings are the windows', not the core's
             trace::event("core.save", std::format("threads={}", data.threads.size()));
         };
         bool dirty = false;

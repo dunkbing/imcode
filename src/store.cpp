@@ -8,81 +8,116 @@ using json = nlohmann::json;
 
 namespace Store {
 
-    std::vector<int> loadWindow(const std::filesystem::path& file) {
-        std::ifstream in(file);
-        const json root = json::parse(in, nullptr, false);
+    namespace {
+        json readFile(const std::filesystem::path& file) {
+            std::ifstream in(file);
+            return json::parse(in, nullptr, false); // a broken file is an empty one
+        }
+
+        // written beside and renamed: a crash mid-write must not lose the file
+        void writeAtomic(const std::filesystem::path& file, const json& root) {
+            const auto tmp = std::filesystem::path(file).concat(".tmp");
+            std::ofstream(tmp) << root.dump(2) << "\n";
+            std::error_code ec;
+            std::filesystem::rename(tmp, file, ec);
+        }
+
+        // what a file holds that this build knows, laid over `out`: the state file, the settings
+        // file, or the older single file (all keys in one)
+        void read(const json& root, Data& out) {
+            if (!root.is_object()) {
+                return;
+            }
+            auto addProject = [&](Project p) {
+                if (!p.cwd.empty() && std::ranges::find(out.projects, p) == out.projects.end()) {
+                    out.projects.push_back(std::move(p));
+                }
+            };
+            auto take = [&](const char* key, auto& field) {
+                if (root.contains(key)) {
+                    field = root.value(key, field);
+                }
+            };
+            take("onboarded", out.onboarded);
+            take("agents", out.agents);
+            take("last", out.lastSession);
+            if (root.contains("filterHost") || root.contains("filterCwd")) {
+                out.filter = {root.value("filterHost", ""), root.value("filterCwd", "")};
+            }
+            take("filters", out.filters);
+            take("lastAgent", out.lastAgent);
+            if (!out.filter.cwd.empty() && !out.filters.contains(out.filter.host)) {
+                out.filters[out.filter.host] = out.filter.cwd; // from before the filter was kept per machine
+            }
+            take("theme", out.theme);
+            take("sidebarHidden", out.sidebarHidden);
+            take("notifyAnswer", out.notifyAnswer);
+            take("notifyFinished", out.notifyFinished);
+            take("notifyOthers", out.notifyOthers);
+            take("keepRunning", out.keepRunning);
+            if (root.contains("window")) {
+                out.window = root.value("window", std::vector<int>{});
+                if (out.window.size() != 4) {
+                    out.window.clear();
+                }
+            }
+            take("machines", out.machines);
+            take("machine", out.machine);
+            take("importAsked", out.importAsked);
+            take("defaults", out.defaults);
+            if (const auto layout = root.value("layout", std::vector<float>{}); layout.size() == 4) {
+                out.sidebarWidth = layout[0];
+                out.filesWidth = layout[1] > 1 ? layout[1] : 0; // older builds kept shares (0..1) here
+                out.treeWidth = layout[2];
+                out.terminalHeight = layout[3] > 1 ? layout[3] : out.terminalHeight;
+            }
+            for (const auto& row : root.value("projects", json::array())) {
+                addProject({row.value("host", ""), row.value("cwd", "")});
+            }
+            const json cached = root.value("options", json::object()); // a named value: items() of a temporary dangles
+            for (const auto& [key, options] : cached.items()) {
+                Thread::optionCache()[key] = acp::configOptionsFromJson(options); // before the threads: they start from it
+            }
+            for (const auto& row : root.value("threads", json::array())) {
+                auto thread = std::make_unique<Thread>(row.value("cwd", ""), row.value("agent", ""), row.value("host", ""));
+                thread->title = row.value("title", "");
+                thread->sessionId = row.value("session", "");
+                thread->root = row.value("root", "");
+                thread->renamed = row.value("renamed", false);
+                thread->archived = row.value("archived", false);
+                thread->pinnedAt = row.value("pinned", 0LL);
+                thread->updatedAt = row.value("updated", 0LL);
+                thread->ownWriteAt = row.value("own", 0LL);
+                addProject({thread->host, thread->projectDir()}); // a thread is never without its folder
+                out.threads.push_back(std::move(thread));
+            }
+        }
+    } // namespace
+
+    std::vector<int> loadWindow(const std::filesystem::path& dir) {
+        json root = readFile(dir / "settings.json");
+        if (!root.is_object()) {
+            root = readFile(dir / "threads.json"); // before the files were split
+        }
         auto rect = root.is_object() ? root.value("window", std::vector<int>{}) : std::vector<int>{};
         rect.resize(rect.size() == 4 ? 4 : 0);
         return rect;
     }
 
-    Data load(const std::filesystem::path& file) {
-        trace::Span traced_("store.load", file.filename().string(), 0);
+    Data load(const std::filesystem::path& dir) {
+        trace::Span traced_("store.load", dir.filename().string(), 0);
         Data out;
-        std::ifstream in(file);
-        const json root = json::parse(in, nullptr, false); // a broken file is an empty list
-        if (!root.is_object()) {
-            return out;
-        }
-        auto addProject = [&](Project p) {
-            if (!p.cwd.empty() && std::ranges::find(out.projects, p) == out.projects.end()) {
-                out.projects.push_back(std::move(p));
-            }
-        };
-        out.onboarded = root.value("onboarded", false);
-        out.agents = root.value("agents", std::vector<std::string>{});
-        out.lastSession = root.value("last", "");
-        out.filter = {root.value("filterHost", ""), root.value("filterCwd", "")};
-        out.filters = root.value("filters", std::map<std::string, std::string>{});
-        out.lastAgent = root.value("lastAgent", "");
-        if (!out.filter.cwd.empty() && !out.filters.contains(out.filter.host)) {
-            out.filters[out.filter.host] = out.filter.cwd; // from before the filter was kept per machine
-        }
-        out.theme = root.value("theme", out.theme);
-        out.sidebarHidden = root.value("sidebarHidden", false);
-        out.notifyAnswer = root.value("notifyAnswer", true);
-        out.notifyFinished = root.value("notifyFinished", true);
-        out.notifyOthers = root.value("notifyOthers", true);
-        out.keepRunning = root.value("keepRunning", true);
-        out.window = root.value("window", std::vector<int>{});
-        if (out.window.size() != 4) {
-            out.window.clear();
-        }
-        out.machines = root.value("machines", std::vector<std::string>{});
-        out.machine = root.value("machine", "");
-        out.importAsked = root.value("importAsked", std::vector<std::string>{});
-        out.defaults = root.value("defaults", out.defaults);
-        if (const auto layout = root.value("layout", std::vector<float>{}); layout.size() == 4) {
-            out.sidebarWidth = layout[0];
-            out.filesWidth = layout[1] > 1 ? layout[1] : 0; // older builds kept shares (0..1) here
-            out.treeWidth = layout[2];
-            out.terminalHeight = layout[3] > 1 ? layout[3] : out.terminalHeight;
-        }
-        for (const auto& row : root.value("projects", json::array())) {
-            addProject({row.value("host", ""), row.value("cwd", "")});
-        }
-        const json cached = root.value("options", json::object()); // a named value: items() of a temporary dangles
-        for (const auto& [key, options] : cached.items()) {
-            Thread::optionCache()[key] = acp::configOptionsFromJson(options); // before the threads: they start from it
-        }
-        for (const auto& row : root.value("threads", json::array())) {
-            auto thread = std::make_unique<Thread>(row.value("cwd", ""), row.value("agent", ""),
-                                                   row.value("host", ""));
-            thread->title = row.value("title", "");
-            thread->sessionId = row.value("session", "");
-            thread->root = row.value("root", "");
-            thread->renamed = row.value("renamed", false);
-            thread->archived = row.value("archived", false);
-            thread->pinnedAt = row.value("pinned", 0LL);
-            thread->updatedAt = row.value("updated", 0LL);
-            thread->ownWriteAt = row.value("own", 0LL);
-            addProject({thread->host, thread->projectDir()}); // a thread is never without its folder
-            out.threads.push_back(std::move(thread));
+        const auto state = dir / "state.json", settings = dir / "settings.json";
+        if (std::filesystem::exists(state) || std::filesystem::exists(settings)) {
+            read(readFile(settings), out); // first: the state's threads are made last, from their own file
+            read(readFile(state), out);
+        } else {
+            read(readFile(dir / "threads.json"), out); // one file, as before
         }
         return out;
     }
 
-    void save(const std::filesystem::path& file, const Data& data) {
+    void saveState(const std::filesystem::path& dir, const Data& data) {
         trace::Span traced_("store.save", std::format("threads={}", data.threads.size()), 3);
         json projects = json::array();
         for (const auto& p : data.projects) {
@@ -106,32 +141,48 @@ namespace Store {
         for (const auto& [key, list] : Thread::optionCache()) {
             options[key] = acp::configOptionsToJson(list);
         }
-        // written beside and renamed: a crash mid-write must not lose the list
-        const auto tmp = std::filesystem::path(file).concat(".tmp");
-        std::ofstream(tmp) << json{{"onboarded", data.onboarded},
-                                   {"agents", data.agents},
-                                   {"last", data.lastSession},
-                                   {"filterHost", data.filter.host},
-                                   {"filterCwd", data.filter.cwd},
-                                   {"filters", data.filters},
-                                   {"lastAgent", data.lastAgent},
-                                   {"theme", data.theme},
-                                   {"sidebarHidden", data.sidebarHidden},
-                                   {"notifyAnswer", data.notifyAnswer},
-                                   {"notifyFinished", data.notifyFinished},
-                                   {"notifyOthers", data.notifyOthers},
-                                   {"keepRunning", data.keepRunning},
-                                   {"window", data.window},
-                                   {"machines", data.machines},
-                                   {"machine", data.machine},
-                                   {"importAsked", data.importAsked},
-                                   {"defaults", data.defaults},
-                                   {"layout", {data.sidebarWidth, data.filesWidth, data.treeWidth, data.terminalHeight}},
-                                   {"options", options},
-                                   {"projects", projects},
-                                   {"threads", threads}}.dump(2) << "\n";
         std::error_code ec;
-        std::filesystem::rename(tmp, file, ec);
+        std::filesystem::create_directories(dir, ec);
+        writeAtomic(dir / "state.json", json{{"agents", data.agents},
+                                              {"machines", data.machines},
+                                              {"importAsked", data.importAsked},
+                                              {"defaults", data.defaults},
+                                              {"options", options},
+                                              {"projects", projects},
+                                              {"threads", threads}});
+        // the one file it came from is kept once as a backup, not read again; its settings move first
+        const auto legacy = dir / "threads.json";
+        if (std::filesystem::exists(legacy, ec)) {
+            if (!std::filesystem::exists(dir / "settings.json", ec)) {
+                saveSettings(dir, data);
+            }
+            std::filesystem::rename(legacy, dir / "threads.json.bak", ec);
+        }
+    }
+
+    void saveSettings(const std::filesystem::path& dir, const Data& data) {
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        writeAtomic(dir / "settings.json", json{{"onboarded", data.onboarded},
+                                                 {"last", data.lastSession},
+                                                 {"filterHost", data.filter.host},
+                                                 {"filterCwd", data.filter.cwd},
+                                                 {"filters", data.filters},
+                                                 {"lastAgent", data.lastAgent},
+                                                 {"machine", data.machine},
+                                                 {"theme", data.theme},
+                                                 {"sidebarHidden", data.sidebarHidden},
+                                                 {"notifyAnswer", data.notifyAnswer},
+                                                 {"notifyFinished", data.notifyFinished},
+                                                 {"notifyOthers", data.notifyOthers},
+                                                 {"keepRunning", data.keepRunning},
+                                                 {"window", data.window},
+                                                 {"layout", {data.sidebarWidth, data.filesWidth, data.treeWidth, data.terminalHeight}}});
+    }
+
+    void save(const std::filesystem::path& dir, const Data& data) {
+        saveState(dir, data);
+        saveSettings(dir, data);
     }
 
 } // namespace Store

@@ -61,7 +61,7 @@ run() { # <name> <out.png> [more frames]: one scenario
 ${EXPECT:-}
 EOF
     while IFS= read -r nope; do
-        [ -z "$nope" ] || ! grep -qF -- "$nope" "$work/data/threads.json" || { echo "FAIL $name: threads.json still has: $nope" >&2; return 1; }
+        [ -z "$nope" ] || ! cat "$work"/data/state.json "$work"/data/settings.json "$work"/data/threads.json 2>/dev/null | grep -qF -- "$nope" || { echo "FAIL $name: the saved data still has: $nope" >&2; return 1; }
     done <<EOF
 ${ABSENT:-}
 EOF

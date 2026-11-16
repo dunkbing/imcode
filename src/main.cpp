@@ -290,8 +290,8 @@ void App::setup() {
             trace::event("acp", message.substr(0, 300));
         }
     });
-    dataFile = dir / "threads.json";
-    data = Store::load(dataFile);
+    dataDir_ = dir;
+    data = Store::load(dataDir_);
     sidebarWidth = data.sidebarWidth;
     files.width = data.filesWidth;
     files.treeWidth = data.treeWidth;
@@ -490,7 +490,7 @@ void App::save() {
     data.filesWidth = files.width;
     data.treeWidth = files.treeWidth;
     data.terminalHeight = terminalHeight;
-    Store::save(dataFile, data);
+    Store::save(dataDir_, data);
 }
 
 bool App::agentOn(const std::string& id) const {
@@ -1801,7 +1801,7 @@ int main(int argc, char** argv) {
     std::vector<int> restore;
     if (!std::getenv("IMCODE_WINDOW") && !std::getenv("IMCODE_SHOT")) {
         const char* dataDir = std::getenv("IMCODE_DATA_DIR");
-        restore = Store::loadWindow(std::filesystem::path(dataDir ? dataDir : imshell::DataDir("imcode")) / "threads.json");
+        restore = Store::loadWindow(std::filesystem::path(dataDir ? dataDir : imshell::DataDir("imcode")));
         if (restore.size() == 4 && restore[0] >= 400 && restore[1] >= 300) {
             config.width = restore[0], config.height = restore[1];
         } else {

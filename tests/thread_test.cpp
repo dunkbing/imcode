@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <thread>
 
 int main(int argc, char** argv) {
@@ -46,8 +47,30 @@ int main(int argc, char** argv) {
         std::printf("FAILED: send now, items=%zu\n", u.items.size());
         return 1;
     }
+    // the older single file is read, then split by the first save: the core's part and this device's
+    {
+        const auto old = std::filesystem::temp_directory_path() / "imcode-store-legacy-test";
+        std::filesystem::remove_all(old);
+        std::filesystem::create_directories(old);
+        std::ofstream(old / "threads.json") << R"({"onboarded":true,"theme":"light","window":[800,600,1,2],"agents":["codex"],"threads":[{"cwd":"/x","agent":"codex","title":"t"}]})";
+        Store::Data legacy = Store::load(old);
+        const bool read = legacy.onboarded && legacy.theme == "light" && legacy.window.size() == 4 && legacy.threads.size() == 1;
+        Store::saveState(old, legacy); // what the core does: the settings still move out of the old file
+        const bool split = std::filesystem::exists(old / "state.json") && std::filesystem::exists(old / "settings.json") &&
+                           !std::filesystem::exists(old / "threads.json") && std::filesystem::exists(old / "threads.json.bak");
+        const Store::Data again = Store::load(old);
+        const bool kept = again.onboarded && again.theme == "light" && again.threads.size() == 1 && again.agents == std::vector<std::string>{"codex"} &&
+                          Store::loadWindow(old).size() == 4;
+        std::ifstream state(old / "state.json");
+        const std::string stateText((std::istreambuf_iterator<char>(state)), {});
+        std::filesystem::remove_all(old);
+        if (!read || !split || !kept || stateText.find("theme") != std::string::npos) {
+            std::printf("FAILED: store split read=%d split=%d kept=%d\n", read, split, kept);
+            return 1;
+        }
+    }
     // the list survives a save and a load; the echo agent gave the session an id
-    const auto file = std::filesystem::temp_directory_path() / "imcode-threads-test.json";
+    const auto file = std::filesystem::temp_directory_path() / "imcode-threads-test";
     Store::Data saved;
     saved.projects.push_back({"", "/empty"});
     saved.threads.push_back(std::make_unique<Thread>("/x", "codex", "me@box"));
@@ -56,7 +79,7 @@ int main(int argc, char** argv) {
     saved.threads.back()->pinnedAt = 77;
     Store::save(file, saved);
     const Store::Data loaded = Store::load(file);
-    std::filesystem::remove(file);
+    std::filesystem::remove_all(file);
     const bool stored =
         !t.sessionId.empty() && loaded.threads.size() == 1 && loaded.threads[0]->cwd == "/x" &&
         loaded.threads[0]->agentId == "codex" && loaded.threads[0]->host == "me@box" &&

@@ -45,7 +45,12 @@ namespace Store {
         std::vector<std::unique_ptr<Thread>> threads;
     };
 
-    Data load(const std::filesystem::path& file);
-    std::vector<int> loadWindow(const std::filesystem::path& file); // just the saved window rect, for before the window exists
-    void save(const std::filesystem::path& file, const Data& data);
+    // the data folder holds state.json (what the core owns: threads, projects, machines, agents, defaults)
+    // and settings.json (this device: theme, window, panels, filters, notifications). a folder with only
+    // the older threads.json is read from it, and that file is kept as threads.json.bak by the first save
+    Data load(const std::filesystem::path& dir);
+    std::vector<int> loadWindow(const std::filesystem::path& dir); // just the saved window rect, for before the window exists
+    void save(const std::filesystem::path& dir, const Data& data); // both files
+    void saveState(const std::filesystem::path& dir, const Data& data);    // the core saves only this one
+    void saveSettings(const std::filesystem::path& dir, const Data& data);
 } // namespace Store

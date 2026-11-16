@@ -80,7 +80,7 @@ struct App : imshell::Delegate {
     bool headless = false;        // no window (headless.cpp): frames are drawn into memory
     std::function<ImTextureID(const uint8_t* rgba, int width, int height)> upload;
     Store::Data data;
-    std::filesystem::path dataFile;
+    std::filesystem::path dataDir_; // the saved data (Store): state.json and settings.json
     int current = -1; // index into data.threads
     long long leaveCount_ = 0; // counts selections, to order idle threads by when they were left
     int project = -1; // the folder new threads go to
