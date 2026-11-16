@@ -73,3 +73,21 @@ namespace CoreDock {
         return 0;
     }
 } // namespace CoreDock
+
+namespace CoreDock {
+    bool launchBundled(const std::filesystem::path& dir, bool asCore) {
+        @autoreleasepool {
+            NSString* bundle = NSBundle.mainBundle.bundlePath;
+            if (![bundle hasSuffix:@".app"]) {
+                return false;
+            }
+            NSWorkspaceOpenConfiguration* config = [NSWorkspaceOpenConfiguration configuration];
+            config.arguments = asCore ? @[ @"--core" ] : @[];
+            config.environment = @{@"IMCODE_DATA_DIR" : [NSString stringWithUTF8String:dir.c_str()]};
+            config.createsNewApplicationInstance = YES; // the window is already running as the app
+            config.activates = !asCore;
+            [NSWorkspace.sharedWorkspace openApplicationAtURL:[NSURL fileURLWithPath:bundle] configuration:config completionHandler:nil];
+        }
+        return true;
+    }
+} // namespace CoreDock

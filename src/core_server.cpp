@@ -2,6 +2,9 @@
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #endif
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+#include "core_dock.hpp"
+#endif
 #include <format>
 #include <cstdio>
 
@@ -130,6 +133,11 @@ namespace CoreServer {
 
         // this program as a core, detached: its own session, no terminal, its log in the data folder
         bool spawnSelf(const std::filesystem::path& dir, bool asCore) {
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+            if (CoreDock::launchBundled(dir, asCore)) { // inside the .app: LaunchServices gives the core the app's icon and name
+                return true;
+            }
+#endif
             const std::string exe = selfPath();
             if (exe.empty()) {
                 return false;
