@@ -1,0 +1,106 @@
+// the Core around real Threads, in process, against acp-cpp's echo agent: a client mirrors a turn
+// from events, another resumes, a repeated request acts once, a stale answer is refused
+#include "../src/core.hpp"
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+
+using json = nlohmann::json;
+
+static int failed = 0;
+#define CHECK(cond)                                                    \
+    do {                                                               \
+        if (!(cond)) {                                                 \
+            std::printf("FAILED line %d: %s\n", __LINE__, #cond);      \
+            ++failed;                                                  \
+        }                                                              \
+    } while (0)
+
+static json rpc(Core& core, Core::ClientId c, const char* method, json params = json::object(), int id = 1) {
+    return json::parse(core.handle(c, json{{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", params}}.dump()));
+}
+
+// applies what the core queued for the client to its mirror
+static void pump(Core& core, Core::ClientId c, CoreLog::Mirror& m) {
+    for (const auto& line : core.drain(c)) {
+        const json n = json::parse(line);
+        if (n["method"] == "event") {
+            const auto& p = n["params"];
+            CHECK(m.apply({p["seq"].get<uint64_t>(), p["thread"], p["type"], p["data"]}));
+        }
+    }
+}
+
+int main(int argc, char** argv) {
+    if (argc != 2) {
+        return 2; // path of acp-echo-agent
+    }
+    setenv("IMCODE_AGENT_CMD", argv[1], 1);
+    Store::Data data;
+    data.threads.push_back(std::make_unique<Thread>(".", "claude-code"));
+    Core core(data, "inst1");
+    const auto a = core.connect();
+
+    CHECK(rpc(core, a, "hello", {{"min", 2}, {"max", 3}}).contains("error"));
+    CHECK(rpc(core, a, "hello", {{"min", 1}, {"max", 1}})["result"]["generation"] == 1);
+    const json sub = rpc(core, a, "subscribe")["result"];
+    CHECK(sub["threads"].size() == 1 && sub["instance"] == "inst1");
+    CoreLog::Mirror mirror;
+    for (const auto& t : sub["threads"]) {
+        mirror.snapshot(t["id"], t["record"], t["items"].get<std::vector<json>>(), t["seq"]);
+    }
+
+    // send twice with one request id: the second is the same answer and does nothing
+    const std::string tid = sub["threads"][0]["id"];
+    CHECK(!rpc(core, a, "thread.send", {{"thread", tid}, {"text", "one two"}, {"request", "r1"}}).contains("error"));
+    CHECK(!rpc(core, a, "thread.send", {{"thread", tid}, {"text", "one two"}, {"request", "r1"}}, 2).contains("error"));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    CoreLog::Mirror atMid; // what a client held when it went away
+    uint64_t midSeq = 0;
+    do {
+        core.poll();
+        pump(core, a, mirror);
+        if (midSeq == 0 && mirror.threads[tid].items.size() >= 1) { // a client that went away here
+            midSeq = mirror.threads[tid].seq;
+            atMid = mirror;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    } while ((data.threads[0]->busy() || mirror.threads[tid].items.size() < 2) && std::chrono::steady_clock::now() < deadline);
+    core.poll();
+    pump(core, a, mirror);
+    const auto& items = mirror.threads[tid].items;
+    CHECK(items.size() == 2 && items[0]["text"] == "one two" && items[1]["text"] == "one two "); // sent once
+    CHECK(mirror.threads[tid].record["title"] == "one two" && mirror.threads[tid].record["busy"] == false);
+    CHECK(items.size() == data.threads[0]->items.size());
+    CHECK(core.takeChanged());
+
+    // a second client resumes from where it was: only events, no snapshot, and the same transcript
+    const auto b = core.connect();
+    const json resumed = rpc(core, b, "subscribe", {{"instance", "inst1"}, {"resume", {{tid, midSeq}}}})["result"];
+    CHECK(resumed["threads"][0].contains("events") && !resumed["threads"][0].contains("items"));
+    for (const auto& e : resumed["threads"][0]["events"]) {
+        CHECK(atMid.apply({e["seq"], tid, e["type"], e["data"]}));
+    }
+    CHECK(atMid.threads[tid].items == mirror.threads[tid].items && atMid.threads[tid].seq == mirror.threads[tid].seq);
+    // another instance id (a restarted core): a snapshot of the thread instead
+    const json other = rpc(core, b, "subscribe", {{"instance", "older"}, {"resume", {{tid, midSeq}}}})["result"];
+    CHECK(other["threads"][0].contains("items") && other["threads"][0]["items"].size() == 2);
+
+    // answers: no prompt at index 0, so it is stale; an unknown method and thread are errors
+    const json stale = rpc(core, a, "permission.answer", {{"thread", tid}, {"index", 0}, {"option", "x"}, {"prompt", "1"}});
+    CHECK(stale["error"]["data"]["kind"] == "stale");
+    CHECK(rpc(core, a, "nope", {{"thread", tid}})["error"]["data"]["kind"] == "unknown_method");
+    CHECK(rpc(core, a, "thread.cancel", {{"thread", "t99"}})["error"]["data"]["kind"] == "not_found");
+
+    // a thread made through the core is in the list and in the projects
+    const json made = rpc(core, a, "thread.create", {{"cwd", "/tmp"}, {"agent", "codex"}})["result"];
+    CHECK(made["thread"] == "t2" && data.threads.size() == 2);
+    core.poll();
+    const auto lines = core.drain(a);
+    CHECK(std::ranges::any_of(lines, [](const std::string& l) { return l.find("\"created\"") != std::string::npos; }));
+    CHECK(rpc(core, a, "thread.archive", {{"thread", "t2"}})["result"].is_object() && data.threads[1]->archived);
+
+    std::printf(failed ? "core run test: %d failed\n" : "core run test: ok\n", failed);
+    return failed ? 1 : 0;
+}
