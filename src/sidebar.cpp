@@ -325,23 +325,41 @@ void App::sidebar() {
         }
     });
     const bool away = !data.machine.empty();
-    const std::string machineLabel = pickOp.isRunning() ? std::string(ICON_FA_SERVER " Connecting...") :
+    // a remote machine's label ends in room for its link dot (7 px gap, 8 px dot), so the pill keeps its width whatever the state
+    const std::string machineBase = pickOp.isRunning() ? std::string(ICON_FA_SERVER " Connecting...") :
         std::string(away ? ICON_FA_SERVER : ICON_FA_LAPTOP) + " " + (away ? cut(data.machine, 30) : std::string("This computer"));
+    const std::string machineLabel = away ? machineBase + std::string(static_cast<size_t>(std::ceil(15.0f / ImGui::CalcTextSize(" ").x)), ' ') : machineBase;
     if (imshell::Button(machineLabel.c_str(), imshell::ButtonVariant::Secondary, ImVec2(0, button))) {
         ImGui::OpenPopup("machines");
     }
     const ImVec2 machineMin = ImGui::GetItemRectMin();
     const HostLink machineLink = away ? hostStatus(data.machine) : HostLink{"connected", ""};
-    if (away) { // the link state at the button's corner (no room is taken: the label keeps its width)
-        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(ImGui::GetItemRectMax().x - 5, machineMin.y + 6), 3,
-                                                    ImGui::GetColorU32(machineLink.state == "connected" ? colors.green : machineLink.state == "failed" ? colors.red : colors.overlay1));
+    if (away) { // the link state after the name, on the pill's vertical middle
+        const ImVec2 max = ImGui::GetItemRectMax();
+        const float start = machineMin.x + (max.x - machineMin.x - ImGui::CalcTextSize(machineLabel.c_str()).x) * 0.5f;
+        const ImVec2 mid(std::floor(start + ImGui::CalcTextSize(machineBase.c_str()).x + 7 + 4), std::floor((machineMin.y + max.y) * 0.5f));
+        if (machineLink.state == "connecting" || pickOp.isRunning()) {
+            imshell::SpinnerOverlay(ImGui::GetWindowDrawList(), mid, 4, 1.5f, ImGui::GetColorU32(colors.overlay1));
+            imshell::requestFrames(std::chrono::milliseconds(100));
+        } else {
+            ImGui::GetWindowDrawList()->AddCircleFilled(mid, 4, ImGui::GetColorU32(machineLink.state == "connected" ? colors.green : machineLink.state == "failed" ? colors.red : colors.surface2));
+        }
     }
     if (ImGui::IsItemHovered()) {
         tip("%s", machineLink.state == "failed" ? ("Cannot reach " + data.machine + ": " + machineLink.reason + ". Open to retry.").c_str()
                   : pickOp.isRunning() || machineLink.state == "connecting" ? "Connecting..." : "Working machine");
     }
     ImGui::SetNextWindowPos(ImVec2(machineMin.x, machineMin.y - 6), ImGuiCond_Always, ImVec2(0, 1));
-    ImGui::SetNextWindowSize(ImVec2(TARGET_OS_IPHONE ? std::min(320.0f, ImGui::GetIO().DisplaySize.x - 16) : 260.0f, 0));
+    // wide enough for the longest machine name and the columns on the right (Retry, link dot, check); past the window's room
+    // a name is cut in the middle, the whole of it in the tooltip
+    const float retryW = ImGui::CalcTextSize("Retry").x;
+    const float rightCols = retryW + 10 + 20 + 28;
+    float nameW = ImGui::CalcTextSize("Add a machine...").x;
+    for (const auto& host : machineHosts()) {
+        nameW = std::max(nameW, ImGui::CalcTextSize(host.c_str()).x);
+    }
+    const float scale = TARGET_OS_IPHONE ? 1.2f : 1.0f; // the phone's list is set larger
+    ImGui::SetNextWindowSize(ImVec2(std::clamp(16 + 38 + (nameW + rightCols) * scale, TARGET_OS_IPHONE ? 320.0f : 260.0f, std::max(260.0f, std::min(560.0f, ImGui::GetIO().DisplaySize.x - 16))), 0));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, colors.mantle);
     ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, Round::Dialog);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8, 8));
@@ -364,23 +382,29 @@ void App::sidebar() {
             ImGui::SetCursorPos(ImVec2(at.x + 10, at.y + 6));
             ImGui::TextColored(colors.subtext0, "%s", icon);
             ImGui::SameLine(at.x + 38);
-            ImGui::TextUnformatted((host ? cut(name, 16) : name).c_str());
+            const float nameRoom = width - 38 - rightCols * scale;
+            std::string shown = name;
+            for (size_t keep = name.size(); keep > 4 && ImGui::CalcTextSize(shown.c_str()).x > nameRoom;) {
+                --keep;
+                shown = name.substr(0, (keep + 1) / 2) + "..." + name.substr(name.size() - keep / 2);
+            }
+            ImGui::TextUnformatted(shown.c_str());
             if (host) {
                 const HostLink link = hostStatus(host);
-                const ImVec2 mid(screen.x + width - 44, screen.y + (line + 12) * 0.5f);
+                const ImVec2 mid(screen.x + width - 38, screen.y + (line + 12) * 0.5f);
                 ImDrawList* draw = ImGui::GetWindowDrawList();
                 if (link.state == "connecting") {
-                    imshell::SpinnerOverlay(draw, mid, 5, 1.5f, ImGui::GetColorU32(colors.overlay1));
+                    imshell::SpinnerOverlay(draw, mid, 4, 1.5f, ImGui::GetColorU32(colors.overlay1));
                     imshell::requestFrames(std::chrono::milliseconds(100));
                 } else {
-                    draw->AddCircleFilled(mid, 3.5f, ImGui::GetColorU32(link.state == "connected" ? colors.green : link.state == "failed" ? colors.red : colors.surface2));
+                    draw->AddCircleFilled(mid, 4, ImGui::GetColorU32(link.state == "connected" ? colors.green : link.state == "failed" ? colors.red : colors.surface2));
                 }
                 if (link.state == "failed") {
                     const float w = ImGui::CalcTextSize("Retry").x;
                     draw->AddText(ImVec2(mid.x - 10 - w, screen.y + 6), ImGui::GetColorU32(colors.red), "Retry");
                 }
                 if (ImGui::IsMouseHoveringRect(screen, ImVec2(screen.x + width, screen.y + line + 12))) {
-                    tip("%s", link.state == "connected" ? "Connected" : link.state == "connecting" ? "Connecting..." : link.state == "failed" ? ("Failed: " + link.reason + ". Click to retry.").c_str() : "Not connected yet: click to connect");
+                    tip("%s", (name + ": " + std::string(link.state == "connected" ? "Connected" : link.state == "connecting" ? "Connecting..." : link.state == "failed" ? ("Failed: " + link.reason + ". Click to retry.").c_str() : "Not connected yet: click to connect")).c_str());
                 }
             }
             if (chosen) {
