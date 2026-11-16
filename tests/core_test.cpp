@@ -21,13 +21,14 @@ int main() {
     tool.permission.options.push_back({.optionId = "o", .name = "Allow", .kind = "allow_once"});
     Item perm{.kind = Item::Kind::Permission, .answered = true, .choice = "Allow"};
     perm.permission.title = "Run ls?";
+    perm.permission.rpcId = 7;
     perm.permission.options.push_back({.optionId = "o", .name = "Allow", .kind = "allow_once"});
     const Item back = CoreWire::itemFromJson(CoreWire::toJson(tool));
     CHECK(back.kind == Item::Kind::Tool && back.toolId == "c1" && back.changes.size() == 1 &&
           back.changes[0].lines.size() == 2 && back.changes[0].lines[1].kind == '-' && back.changes[0].added == 1);
     const Item permBack = CoreWire::itemFromJson(CoreWire::toJson(perm));
     CHECK(permBack.answered && permBack.choice == "Allow" && permBack.permission.title == "Run ls?" &&
-          permBack.permission.options.size() == 1 && permBack.permission.options[0].optionId == "o");
+          permBack.permission.options.size() == 1 && permBack.permission.options[0].optionId == "o" && permBack.permission.rpcId == 7);
     CHECK(CoreWire::toJson(Item{.kind = Item::Kind::User, .text = "hi"}).size() == 2); // unset fields stay off the wire
 
     // diffing a transcript: a streamed reply is one changed item, a replaced history starts early

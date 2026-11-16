@@ -41,7 +41,7 @@ namespace CoreWire {
             for (const auto& o : item.permission.options) {
                 options.push_back(o.toJson());
             }
-            j["permission"] = {{"title", item.permission.title}, {"options", options}};
+            j["permission"] = {{"title", item.permission.title}, {"options", options}, {"rpc", item.permission.rpcId.dump()}};
         }
         if (!item.authMethods.empty()) {
             json methods = json::array();
@@ -85,6 +85,7 @@ namespace CoreWire {
         }
         if (j.contains("permission")) {
             item.permission.title = j["permission"].value("title", "");
+            item.permission.rpcId = json::parse(j["permission"].value("rpc", "null"), nullptr, false);
             for (const auto& o : j["permission"].value("options", json::array())) {
                 item.permission.options.push_back(AcpPermissionOption::fromJson(o));
             }

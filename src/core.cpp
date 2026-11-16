@@ -65,7 +65,20 @@ json Core::recordOf(const std::string& id, const Thread& t) const {
     for (const auto& q : t.queue) {
         queue.push_back(q.text);
     }
+    json commands = json::array();
+    for (const auto& c : t.commands) {
+        commands.push_back({{"name", c.name}, {"description", c.description}, {"hint", c.hint}});
+    }
     return {{"id", id},
+            {"commands", commands},
+            {"agentOn", t.hasAgent()},
+            {"following", t.following()},
+            {"watching", t.watching()},
+            {"newSession", t.newSession()},
+            {"reconnecting", t.reconnecting()},
+            {"loadingHistory", t.loadingHistory()},
+            {"startStep", t.startStep()},
+            {"worktree", t.wantWorktree},
             {"title", t.title},
             {"cwd", t.cwd},
             {"root", t.root},
@@ -188,6 +201,14 @@ Thread& Core::need(const json& params) {
     return *it->second;
 }
 
+json Core::stateOf() const {
+    json projects = json::array();
+    for (const auto& p : data_.projects) {
+        projects.push_back({{"host", p.host}, {"cwd", p.cwd}});
+    }
+    return {{"agents", data_.agents}, {"machines", data_.machines}, {"importAsked", data_.importAsked}, {"defaults", data_.defaults}, {"projects", projects}};
+}
+
 json Core::snapshotOf(const std::string& id, const Thread& t, const json* resume) {
     if (resume && resume->contains(id)) {
         if (const auto events = log_.after(id, (*resume)[id].get<uint64_t>())) {
@@ -214,14 +235,16 @@ json Core::call(Client& client, const std::string& method, const json& params) {
         const json* resume = params.contains("resume") && params.value("instance", "") == log_.instance() ? &params["resume"] : nullptr;
         client.subscribed = true;
         json threads = json::array();
-        for (const auto& [id, t] : byId_) {
-            threads.push_back(snapshotOf(id, *t, resume));
+        for (const auto& owned : data_.threads) { // the list's order, not the ids'
+            if (ids_.contains(owned.get())) {
+                threads.push_back(snapshotOf(ids_.at(owned.get()), *owned, resume));
+            }
         }
         json projects = json::array();
         for (const auto& p : data_.projects) {
             projects.push_back({{"host", p.host}, {"cwd", p.cwd}});
         }
-        return {{"instance", log_.instance()}, {"threads", threads}, {"projects", projects}};
+        return {{"instance", log_.instance()}, {"threads", threads}, {"projects", projects}, {"state", stateOf()}};
     }
     if (method == "thread.create") {
         const std::string cwd = params.value("cwd", ""), agent = params.value("agent", "");
@@ -229,6 +252,13 @@ json Core::call(Client& client, const std::string& method, const json& params) {
             throw CoreError{"invalid", "cwd and agent are needed"};
         }
         auto t = std::make_unique<Thread>(cwd, agent, params.value("host", ""));
+        t->root = params.value("root", "");
+        t->title = params.value("title", "");
+        t->sessionId = params.value("session", "");
+        t->updatedAt = params.value("updated", 0LL);
+        t->wantWorktree = params.value("worktree", false);
+        t->wanted = params.value("wanted", std::map<std::string, std::string>{});
+        t->seedConfig();
         const Store::Project project{t->host, t->projectDir()};
         if (std::ranges::find(data_.projects, project) == data_.projects.end()) {
             data_.projects.push_back(project);
@@ -238,21 +268,124 @@ json Core::call(Client& client, const std::string& method, const json& params) {
         changed_ = true;
         return {{"thread", ids_[data_.threads.back().get()]}};
     }
+    if (method == "state.set") { // what the core owns besides threads; the other clients are told
+        if (params.contains("agents")) {
+            data_.agents = params["agents"].get<std::vector<std::string>>();
+        }
+        if (params.contains("machines")) {
+            data_.machines = params["machines"].get<std::vector<std::string>>();
+        }
+        if (params.contains("importAsked")) {
+            data_.importAsked = params["importAsked"].get<std::vector<std::string>>();
+        }
+        if (params.contains("defaults")) {
+            data_.defaults = params["defaults"].get<std::map<std::string, std::map<std::string, std::string>>>();
+        }
+        if (params.contains("projects")) {
+            data_.projects.clear();
+            for (const auto& p : params["projects"]) {
+                data_.projects.push_back({p.value("host", ""), p.value("cwd", "")});
+            }
+        }
+        changed_ = true;
+        const std::string line = json{{"jsonrpc", "2.0"}, {"method", "state"}, {"params", stateOf()}}.dump();
+        for (auto& [id, c] : clients_) {
+            if (c.subscribed && &c != &client) {
+                c.out.push_back(line);
+            }
+        }
+        return json::object();
+    }
     if (method == "server.stop") {
         stop_ = true;
         return json::object();
     }
     Thread& t = need(params);
+    if (method == "thread.remove") {
+        const std::string id = params.value("thread", "");
+        t.cancel();
+        emit(id, "removed", json::object());
+        log_.forget(id);
+        shown_.erase(id);
+        byId_.erase(id);
+        ids_.erase(&t);
+        std::erase_if(data_.threads, [&](const auto& owned) { return owned.get() == &t; }); // stops its agent
+        changed_ = true;
+        return json::object();
+    }
+    if (method == "thread.leave") { // the client moved off this thread, to `to`: the last few idle agents stay warm
+        t.leftAt = ++leaves_;
+        std::vector<Thread*> idle;
+        const auto to = byId_.find(params.value("to", ""));
+        for (const auto& owned : data_.threads) {
+            if (owned->hasAgent() && (to == byId_.end() || owned.get() != to->second)) {
+                idle.push_back(owned.get());
+            }
+        }
+        std::ranges::sort(idle, std::greater{}, &Thread::leftAt);
+        for (size_t i = kWarm; i < idle.size(); ++i) {
+            idle[i]->release();
+        }
+        if (!t.hasAgent()) {
+            t.release(); // a followed transcript is dropped
+        }
+        return json::object();
+    }
+    if (method == "thread.signIn" || method == "thread.continueSignIn") {
+        const size_t index = params.value("index", size_t(0));
+        if (index >= t.items.size() || t.items[index].kind != Item::Kind::Auth) {
+            throw CoreError{"stale", "that sign-in is gone"};
+        }
+        Item& item = t.items[index];
+        if (method == "thread.continueSignIn") {
+            t.continueAfterTerminalSignIn(item);
+            return json::object();
+        }
+        const auto m = std::ranges::find(item.authMethods, params.value("method", ""), &acp::AuthMethod::id);
+        if (m == item.authMethods.end()) {
+            throw CoreError{"invalid", "no such method"};
+        }
+        t.signIn(item, *m);
+        return json::object();
+    }
+    if (method == "thread.read") {
+        t.unread = false;
+        return json::object();
+    }
+    if (method == "thread.dropQueued") {
+        const size_t index = params.value("index", size_t(0));
+        if (index < t.queue.size()) {
+            t.queue.erase(t.queue.begin() + static_cast<std::ptrdiff_t>(index));
+        }
+        return json::object();
+    }
     if (method == "thread.open") {
         t.open();
     } else if (method == "thread.send") {
         t.send(params.value("text", ""), params.value("files", std::vector<std::string>{}));
     } else if (method == "thread.cancel") {
         t.cancel();
+    } else if (method == "thread.wake") {
+        t.wake();
+    } else if (method == "thread.retryResume") {
+        t.retryResume();
+    } else if (method == "thread.startOver") {
+        t.startOver();
+    } else if (method == "thread.release") {
+        t.release();
+    } else if (method == "thread.loadEarlier") {
+        t.loadEarlier();
+    } else if (method == "thread.sendNow") {
+        t.sendNow(params.value("index", size_t(0)));
+    } else if (method == "thread.setWorktree") {
+        t.wantWorktree = params.value("value", false);
     } else if (method == "thread.setOption") {
         t.setConfig(params.value("id", ""), params.value("value", ""));
     } else if (method == "thread.archive") {
         t.archived = params.value("archived", true);
+        if (t.archived) {
+            t.pinnedAt = 0; // archiving unpins
+        }
         changed_ = true;
     } else if (method == "thread.rename") {
         t.title = params.value("title", "");

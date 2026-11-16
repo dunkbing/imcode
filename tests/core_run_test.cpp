@@ -101,6 +101,26 @@ int main(int argc, char** argv) {
     CHECK(std::ranges::any_of(lines, [](const std::string& l) { return l.find("\"created\"") != std::string::npos; }));
     CHECK(rpc(core, a, "thread.archive", {{"thread", "t2"}})["result"].is_object() && data.threads[1]->archived);
 
+    // the calls a window needs: create with details, read mark, queue, state, leave, remove
+    const json c3 = rpc(core, a, "thread.create", {{"cwd", "/tmp/x"}, {"agent", "codex"}, {"title", "Imported"}, {"session", "s9"}, {"worktree", true}})["result"];
+    CHECK(c3["thread"] == "t3" && data.threads[2]->title == "Imported" && data.threads[2]->sessionId == "s9" && data.threads[2]->wantWorktree);
+    data.threads[2]->unread = true;
+    CHECK(rpc(core, a, "thread.read", {{"thread", "t3"}})["result"].is_object() && !data.threads[2]->unread);
+    data.threads[2]->queue = {{"a", {}}, {"b", {}}};
+    CHECK(rpc(core, a, "thread.dropQueued", {{"thread", "t3"}, {"index", 0}})["result"].is_object() && data.threads[2]->queue.size() == 1 && data.threads[2]->queue[0].text == "b");
+    CHECK(rpc(core, a, "thread.leave", {{"thread", "t3"}, {"to", "t1"}})["result"].is_object() && data.threads[2]->leftAt > 0);
+    CHECK(rpc(core, a, "state.set", {{"machines", {"h1"}}, {"importAsked", {"h1"}}})["result"].is_object() && data.machines == std::vector<std::string>{"h1"});
+    CHECK(rpc(core, b, "subscribe")["result"]["state"]["machines"][0] == "h1");
+    core.poll();
+    core.drain(b);
+    CHECK(rpc(core, a, "state.set", {{"machines", json::array()}})["result"].is_object());
+    CHECK(std::ranges::any_of(core.drain(b), [](const std::string& l) { return l.find("\"state\"") != std::string::npos; }));
+    CHECK(rpc(core, a, "thread.remove", {{"thread", "t3"}})["result"].is_object() && data.threads.size() == 2);
+    CHECK(std::ranges::any_of(core.drain(a), [](const std::string& l) { return l.find("\"removed\"") != std::string::npos; }));
+    CHECK(rpc(core, a, "thread.cancel", {{"thread", "t3"}})["error"]["data"]["kind"] == "not_found");
+    const json again = rpc(core, b, "subscribe")["result"];
+    CHECK(again["threads"].size() == 2 && again["threads"][0]["id"] == "t1" && again["threads"][1]["id"] == "t2");
+
     // a stop is asked for, not done: the process saves and leaves
     CHECK(!core.stopRequested());
     CHECK(rpc(core, a, "server.stop")["result"].is_object() && core.stopRequested());
