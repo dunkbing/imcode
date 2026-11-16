@@ -506,11 +506,15 @@ void App::keysSheetDraw() {
         ImGui::OpenPopup("##keySheet");
     }
     ImGui::Checkbox("Remember passphrases", &machineRemember);
+    // a notice slot that is always there: a message must not grow and re-centre the sheet
+    ImGui::BeginChild("##notice", ImVec2(0, ImGui::GetTextLineHeightWithSpacing() * 3), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     if (!machineNotice.empty()) {
         ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
         ImGui::TextWrapped("%s", machineNotice.c_str());
         ImGui::PopStyleColor();
     }
+    ImGui::EndChild();
     keySheetDraw();
     if (done || (!nested && ImGui::IsKeyPressed(ImGuiKey_Escape))) {
         keysSheet = false;
@@ -552,6 +556,9 @@ void App::keySheetDraw() {
 
     ui::BeginCard("##keyFields");
     ui::TextField("Label", keyLabel, {.error = keyError.empty() ? nullptr : keyError.c_str()});
+    if (keyError.empty()) {
+        ImGui::Dummy(ImVec2(0, ImGui::GetTextLineHeight())); // the error's line is reserved
+    }
     ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
     ImGui::TextColored(colors.overlay1, "Type");
     ImGui::TextUnformatted("ED25519");

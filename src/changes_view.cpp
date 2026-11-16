@@ -254,7 +254,7 @@ void App::changesDraw(Changes& c, bool docked) {
     const float barH = !bar ? 0.0f
                        : prOnly ? ImGui::GetFrameHeight()
                                 : messageH + ImGui::GetFrameHeight() + 2 * ImGui::GetStyle().ItemSpacing.y +
-                                      ((c.said.empty() && !busy) ? 0.0f : 2 * ImGui::GetTextLineHeightWithSpacing());
+                                      2 * ImGui::GetTextLineHeightWithSpacing(); // the status lines are reserved
     const auto commitBlock = [&] {
         if (!bar) {
             return;

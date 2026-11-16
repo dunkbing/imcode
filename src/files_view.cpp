@@ -613,7 +613,8 @@ bool App::filesPanel(Thread& t, bool beside) {
                 }
                 if (f.picture && f.pictureWidth > 0) {
                     // whole in the panel, never larger than it is
-                    const ImVec2 room = ImGui::GetContentRegionAvail();
+                    ImVec2 room = ImGui::GetContentRegionAvail();
+                    room.y -= ImGui::GetTextLineHeightWithSpacing(); // the size line below it
                     const float scale = std::min({1.0f, room.x / static_cast<float>(f.pictureWidth),
                                                   room.y / static_cast<float>(f.pictureHeight)});
                     ImGui::Image(f.picture, ImVec2(static_cast<float>(f.pictureWidth) * scale,

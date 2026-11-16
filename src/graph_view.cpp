@@ -106,11 +106,12 @@ void App::graphDraw() {
     ImGui::PopFont();
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
+    const float countAt = ImGui::GetCursorPosX();
     if (!g.commits.empty()) {
         ImGui::TextColored(colors.overlay1, "%zu%s commits", g.commits.size(), g.done ? "" : "+");
     }
     if (!g.path.empty()) {
-        ImGui::SameLine();
+        ImGui::SameLine(countAt + ImGui::CalcTextSize("00000+ commits").x + 12); // the count keeps its width as it grows
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(colors.blue, "%s", g.path.c_str());
     }

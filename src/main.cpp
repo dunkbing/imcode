@@ -1326,13 +1326,18 @@ void App::frame() {
             // dropped first, then the title
             const float left = std::max(crumb.left, barLead);
             float right = std::min(crumb.right, bar.pos.x + bar.size.x - bar.rightInset - (3 * barButtonSize().x + 2 * 6 + 10) - 12);
-            const float noteW = crumb.note.empty() ? 0.0f : ImGui::CalcTextSize(crumb.note.c_str()).x;
-            if (noteW > 0 && right - noteW - 24 > crumb.left) {
-                barList->AddText(ImVec2(right - noteW, bar.pos.y + (bar.size.y - ImGui::GetTextLineHeight()) * 0.5f),
-                                 ImGui::GetColorU32(colors.overlay1), crumb.note.c_str());
-                right -= noteW + 12;
-            }
             const float one = ImGui::CalcTextSize("0").x;
+            // the note's room is kept whether it shows or not, so the title never moves when it comes and goes
+            const float noteRoom = ImGui::CalcTextSize("Reconnecting...").x;
+            if (right - noteRoom - 24 > crumb.left) {
+                if (!crumb.note.empty()) {
+                    const size_t n = static_cast<size_t>(noteRoom / one);
+                    const std::string shown = crumb.note.size() > n ? cut(crumb.note, n - 2) + ".." : crumb.note;
+                    barList->AddText(ImVec2(right - ImGui::CalcTextSize(shown.c_str()).x, bar.pos.y + (bar.size.y - ImGui::GetTextLineHeight()) * 0.5f),
+                                     ImGui::GetColorU32(colors.overlay1), shown.c_str());
+                }
+                right -= noteRoom + 12;
+            }
             const auto fit = [&](const std::string& text, float room) {
                 const size_t n = static_cast<size_t>(std::max(0.0f, room / one));
                 return text.size() > n ? (n > 2 ? cut(text, n - 2) + ".." : std::string()) : text;
