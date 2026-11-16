@@ -1,6 +1,7 @@
 // the Core around real Threads, in process, against acp-cpp's echo agent: a client mirrors a turn
 // from events, another resumes, a repeated request acts once, a stale answer is refused
 #include "../src/core.hpp"
+#include "../src/core_client.hpp"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -120,6 +121,58 @@ int main(int argc, char** argv) {
     CHECK(rpc(core, a, "thread.cancel", {{"thread", "t3"}})["error"]["data"]["kind"] == "not_found");
     const json again = rpc(core, b, "subscribe")["result"];
     CHECK(again["threads"].size() == 2 && again["threads"][0]["id"] == "t1" && again["threads"][1]["id"] == "t2");
+
+    // a window's end: mirror Threads from the events, actions as calls, a reconnect catches up
+    Store::Data win;
+    const auto wc = core.connect();
+    CoreClient client(win, [&](const std::string& line) {
+        const std::string reply = core.handle(wc, line);
+        if (!reply.empty()) {
+            client.feed(reply);
+        }
+    });
+    auto settle = [&] {
+        core.poll();
+        for (const auto& l : core.drain(wc)) {
+            client.feed(l);
+        }
+    };
+    int created = 0, removed = 0;
+    client.onCreated = [&](Thread&) { ++created; };
+    client.onRemoved = [&](Thread&) { ++removed; };
+    client.start();
+    CHECK(client.ready() && win.threads.size() == 2 && win.threads[0]->mirrored() && win.threads[1]->agentId == "codex");
+    CHECK(win.threads[0]->items.size() == 2 && win.threads[0]->title == "one two" && !win.threads[0]->busy() && win.threads[1]->archived);
+    win.threads[0]->send("again");
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    do {
+        settle();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    } while ((win.threads[0]->busy() || win.threads[0]->items.size() < 4) && std::chrono::steady_clock::now() < until);
+    settle();
+    CHECK(win.threads[0]->items.size() == 4 && win.threads[0]->items.size() == data.threads[0]->items.size() && win.threads[0]->items[2].text == "again");
+    win.threads[0]->rename("Named");
+    settle();
+    CHECK(data.threads[0]->title == "Named" && data.threads[0]->renamed);
+    win.threads[0]->setPinned(true);
+    win.threads[0]->setArchived(true);
+    CHECK(data.threads[0]->archived && data.threads[0]->pinnedAt == 0);
+    Thread* fresh = nullptr;
+    client.create({{"cwd", "/tmp/y"}, {"agent", "codex"}}, [&](Thread& t) { fresh = &t; });
+    settle();
+    CHECK(fresh && win.threads.size() == 3 && win.threads.back().get() == fresh && fresh->cwd == "/tmp/y" && data.threads.size() == 3);
+    // the link drops, the core changes, the window comes back with only what it missed
+    client.lost();
+    data.threads[1]->rename("Meanwhile");
+    settle();
+    for (const auto& l : core.drain(wc)) {
+        (void)l; // not delivered: the link was down
+    }
+    client.start();
+    CHECK(client.ready() && win.threads[1]->title == "Meanwhile");
+    client.call("t2", "thread.remove", {});
+    settle();
+    CHECK(removed == 1 && win.threads.size() == 2 && data.threads.size() == 2);
 
     // a stop is asked for, not done: the process saves and leaves
     CHECK(!core.stopRequested());

@@ -92,6 +92,28 @@ public:
     // terminal); asked once when the session opens. taken by the app, which lists them
     std::vector<acp::SessionInfo> found;
 
+    // a mirror: the thread is run by a core elsewhere (docs/core.md). its fields are filled from the
+    // core's events and every action is a call; no agent starts here
+    class Link {
+    public:
+        virtual ~Link() = default;
+        virtual void call(const std::string& thread, const std::string& method, nlohmann::json params) = 0;
+    };
+    void attach(Link* link, std::string id) {
+        link_ = link;
+        linkId_ = std::move(id);
+    }
+    [[nodiscard]] bool mirrored() const { return link_ != nullptr; }
+    void applyRecord(const nlohmann::json& record);                  // fields from the core's record or a diff of it
+    void applyItems(size_t from, std::vector<Item> items);           // the transcript from `from` on
+    // changes the user makes to the list entry: here, and on the core when mirrored
+    void rename(const std::string& to);
+    void setPinned(bool on);
+    void setArchived(bool on);
+    void markRead();
+    void dropQueued(size_t index);
+    void setWorktree(bool on);
+
     // the project this belongs to: its folder, also when the work happens in a worktree
     [[nodiscard]] const std::string& projectDir() const {
         return root.empty() ? cwd : root;
@@ -112,14 +134,14 @@ public:
     bool errored = false; // the last turn or start ended in an error: shown in the list until the next message
     bool unread = false; // a turn ended and the thread has not been looked at since
     [[nodiscard]] bool hasAgent() const {
-        return acp_ != nullptr;
+        return link_ ? view_.agentOn : acp_ != nullptr;
     }
     // another client (the agent's cli) is writing this conversation on this machine: shown
     // live from its transcript, read only, until it has been quiet for a while
     // read only while the other client wrote recently; followed (not read only) while it is
     // quiet, so it is noticed when the user carries on there
     [[nodiscard]] bool watching() const {
-        return watching_ && live_;
+        return link_ ? view_.watching : watching_ && live_;
     }
     // files: local paths. on this machine images go along as pictures, other files as links; on a
     // host every file goes as a link to its copy there
@@ -138,18 +160,18 @@ public:
 
     [[nodiscard]] bool starting() const;    // the agent is coming up: no session yet
     [[nodiscard]] std::string startStep() const; // which part of coming up it is on
-    [[nodiscard]] bool reconnecting() const { return acp_ && keepHistory_ && replaying_; } // restarting under what is on screen
+    [[nodiscard]] bool reconnecting() const { return link_ ? view_.reconnecting : acp_ && keepHistory_ && replaying_; } // restarting under what is on screen
     // a remote thread with nothing to show yet: its transcript is on its way
-    [[nodiscard]] bool loadingHistory() const { return items.empty() && !host.empty() && (tailOp_.isRunning() || connectOp_.isRunning() || (acp_ && replaying_)); }
+    [[nodiscard]] bool loadingHistory() const { return link_ ? view_.loadingHistory : items.empty() && !host.empty() && (tailOp_.isRunning() || connectOp_.isRunning() || (acp_ && replaying_)); }
     [[nodiscard]] bool refreshing() const { return tailCached_ && tailOp_.isRunning(); } // the cache is shown, the host is asked
     [[nodiscard]] double loadingMs() const { return tailAt_ > 0 ? trace::nowMs() - tailAt_ : 0; }
     [[nodiscard]] bool busy() const;       // a turn is running, or waits for the session
     [[nodiscard]] bool needsAnswer() const; // an unanswered permission or sign-in
     [[nodiscard]] bool newSession() const { // started new: its session id is not a saved conversation
-        return newSession_;
+        return link_ ? view_.newSession : newSession_;
     }
     [[nodiscard]] bool replaying() const { // a saved conversation is coming back in
-        return replaying_;
+        return link_ ? view_.replaying : replaying_;
     }
     [[nodiscard]] int revision() const {    // bumps when items change: scroll to the end
         return revision_;
@@ -227,9 +249,13 @@ private:
     void leaveWatch();                           // carry on here: the agent starts, the transcript stays
 public:
     [[nodiscard]] bool following() const { // the transcript is on screen, no agent yet
-        return watching_;
+        return link_ ? view_.following : watching_;
     }
     void loadEarlier() { // from the view: done in poll(), not while the items are drawn
+        if (link_) {
+            link_->call(linkId_, "thread.loadEarlier", {});
+            return;
+        }
         earlierWanted_ = true;
     }
 private:
@@ -245,5 +271,13 @@ private:
     void noticeElsewhere();
     std::vector<std::string> heldFiles_;
     bool changed_ = false;
+    Link* link_ = nullptr; // set: a mirror
+    std::string linkId_;
+    long long wakeAt_ = 0;
+    struct View { // what a mirror cannot work out for itself
+        bool busy = false, starting = false, replaying = false, agentOn = false, following = false, watching = false, newSession = false,
+             reconnecting = false, loadingHistory = false;
+        std::string startStep;
+    } view_;
     int revision_ = 0;
 };

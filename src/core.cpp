@@ -71,6 +71,7 @@ json Core::recordOf(const std::string& id, const Thread& t) const {
     }
     return {{"id", id},
             {"commands", commands},
+            {"terminalCommand", t.terminalCommand},
             {"agentOn", t.hasAgent()},
             {"following", t.following()},
             {"watching", t.watching()},
@@ -132,6 +133,7 @@ void Core::poll() {
         const std::string& id = ids_[t.get()];
         Shown& s = shown_[id];
         const json record = recordOf(id, *t);
+        t->terminalCommand.clear(); // sent once, in this record: a client runs it in its terminal
         if (record != s.record) {
             json diff = json::object();
             for (const auto& [k, v] : record.items()) {
@@ -266,7 +268,8 @@ json Core::call(Client& client, const std::string& method, const json& params) {
         data_.threads.push_back(std::move(t));
         registerThread(*data_.threads.back());
         changed_ = true;
-        return {{"thread", ids_[data_.threads.back().get()]}};
+        const std::string made = ids_[data_.threads.back().get()];
+        return {{"thread", made}, {"seq", log_.seq(made)}, {"record", shown_[made].record}};
     }
     if (method == "state.set") { // what the core owns besides threads; the other clients are told
         if (params.contains("agents")) {
