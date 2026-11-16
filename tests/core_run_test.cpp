@@ -109,7 +109,6 @@ int main(int argc, char** argv) {
     CHECK(rpc(core, a, "thread.read", {{"thread", "t3"}})["result"].is_object() && !data.threads[2]->unread);
     data.threads[2]->queue = {{"a", {}}, {"b", {}}};
     CHECK(rpc(core, a, "thread.dropQueued", {{"thread", "t3"}, {"index", 0}})["result"].is_object() && data.threads[2]->queue.size() == 1 && data.threads[2]->queue[0].text == "b");
-    CHECK(rpc(core, a, "thread.leave", {{"thread", "t3"}, {"to", "t1"}})["result"].is_object() && data.threads[2]->leftAt > 0);
     CHECK(rpc(core, a, "state.set", {{"machines", {"h1"}}, {"importAsked", {"h1"}}})["result"].is_object() && data.machines == std::vector<std::string>{"h1"});
     CHECK(rpc(core, b, "subscribe")["result"]["state"]["machines"][0] == "h1");
     core.poll();

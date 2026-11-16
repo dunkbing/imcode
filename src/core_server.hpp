@@ -9,4 +9,6 @@ namespace CoreServer {
     int run(const std::filesystem::path& dir);
     int connect(const std::filesystem::path& dir);
     int stop(const std::filesystem::path& dir); // asks the core to save and exit, and waits for it
+    // a connected socket to the core of this folder, or -1; with `start`, a core is started first when none answers
+    int attach(const std::filesystem::path& dir, bool start);
 } // namespace CoreServer

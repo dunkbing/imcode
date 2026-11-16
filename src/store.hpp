@@ -53,4 +53,6 @@ namespace Store {
     void save(const std::filesystem::path& dir, const Data& data); // both files
     void saveState(const std::filesystem::path& dir, const Data& data);    // the core saves only this one
     void saveSettings(const std::filesystem::path& dir, const Data& data);
+    // what a core owns besides its threads, as it crosses to a window: the lists and the remembered picks
+    nlohmann::json stateJson(const Data& data);
 } // namespace Store

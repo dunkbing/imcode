@@ -11,6 +11,9 @@ namespace CoreServer {
         std::fprintf(stderr, "imcode: the core runs on macOS and Linux only\n");
         return 2;
     }
+    int attach(const std::filesystem::path&, bool) {
+        return -1;
+    }
     int stop(const std::filesystem::path&) {
         return 2;
     }
@@ -38,6 +41,11 @@ namespace CoreServer {
 #include <sys/un.h>
 #include <unistd.h>
 #include <poll.h>
+#include <spawn.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+extern char** environ;
 #include <vector>
 
 namespace CoreServer {
@@ -101,6 +109,73 @@ namespace CoreServer {
             return buf;
         }
     } // namespace
+
+    namespace {
+        std::string selfPath() {
+#ifdef __APPLE__
+            char buf[4096];
+            uint32_t size = sizeof buf;
+            return _NSGetExecutablePath(buf, &size) == 0 ? std::string(buf) : std::string();
+#else
+            std::error_code ec;
+            return std::filesystem::read_symlink("/proc/self/exe", ec).string();
+#endif
+        }
+
+        // this program as a core, detached: its own session, no terminal, its log in the data folder
+        bool spawnCore(const std::filesystem::path& dir) {
+            const std::string exe = selfPath();
+            if (exe.empty()) {
+                return false;
+            }
+            std::vector<std::string> env;
+            for (char** e = environ; *e; ++e) {
+                if (std::strncmp(*e, "IMCODE_DATA_DIR=", 16) != 0) {
+                    env.emplace_back(*e);
+                }
+            }
+            env.push_back("IMCODE_DATA_DIR=" + dir.string());
+            std::vector<char*> envp;
+            for (auto& s : env) {
+                envp.push_back(s.data());
+            }
+            envp.push_back(nullptr);
+            const std::string log = (dir / "core.log").string();
+            posix_spawn_file_actions_t files;
+            posix_spawn_file_actions_init(&files);
+            posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
+            posix_spawn_file_actions_addopen(&files, 1, log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+            posix_spawn_file_actions_adddup2(&files, 1, 2);
+            posix_spawnattr_t attr;
+            posix_spawnattr_init(&attr);
+            posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
+            char* argv[] = {const_cast<char*>(exe.c_str()), const_cast<char*>("--core"), nullptr};
+            pid_t pid = 0;
+            const int rc = posix_spawn(&pid, exe.c_str(), &files, &attr, argv, envp.data());
+            posix_spawn_file_actions_destroy(&files);
+            posix_spawnattr_destroy(&attr);
+            return rc == 0;
+        }
+    } // namespace
+
+    int attach(const std::filesystem::path& dir, bool start) {
+        const std::string sock = socketPath(dir);
+        int fd = dial(sock);
+        if (fd >= 0 || !start) {
+            return fd;
+        }
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        // a second core exits quietly on the lock, so a start that races another is harmless
+        if (!spawnCore(dir)) {
+            return -1;
+        }
+        for (int i = 0; i < 100 && fd < 0; ++i) { // up to 5 s: the core loads its state before it listens
+            usleep(50 * 1000);
+            fd = dial(sock);
+        }
+        return fd;
+    }
 
     int run(const std::filesystem::path& dir) {
         std::error_code ec;

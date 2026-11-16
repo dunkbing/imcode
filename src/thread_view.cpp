@@ -1369,7 +1369,7 @@ void App::statusLine(Thread& t, float left) {
             ImGui::PushStyleColor(ImGuiCol_Text, t.wantWorktree ? colors.blue : colors.subtext0);
             ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
             if (ImGui::Button(label)) {
-                t.wantWorktree = !t.wantWorktree;
+                t.setWorktree(!t.wantWorktree);
             }
             ImGui::PopStyleVar();
             ImGui::PopStyleColor(3);
@@ -1430,7 +1430,7 @@ void App::threadView(Thread& t) {
 }
 
 void App::threadBody(Thread& t) {
-    t.unread = false; // it is being looked at
+    t.markRead(); // it is being looked at
     // a saved thread on this machine that stays open for a moment starts its agent: it can take ten
     // seconds to come up, and that then overlaps with reading and writing. a thread only passed
     // over while browsing the list starts nothing
@@ -1859,7 +1859,7 @@ void App::threadBody(Thread& t) {
                            cut(t.queue[i].text.substr(0, t.queue[i].text.find('\n')), 90).c_str());
     }
     if (drop >= 0) {
-        t.queue.erase(t.queue.begin() + drop);
+        t.dropQueued(static_cast<size_t>(drop));
     } else if (now >= 0) {
         t.sendNow(static_cast<size_t>(now));
     }

@@ -1038,7 +1038,7 @@ void App::onboarding() {
             thread->title = found.title;
             thread->sessionId = found.sessionId;
             thread->updatedAt = found.updatedAt;
-            data.threads.push_back(std::move(thread));
+            addThread(std::move(thread));
         }
         data.onboarded = true;
         save();
@@ -1124,7 +1124,7 @@ void App::importDialog() {
             thread->title = found.title;
             thread->sessionId = found.sessionId;
             thread->updatedAt = found.updatedAt;
-            data.threads.push_back(std::move(thread));
+            addThread(std::move(thread));
         }
         save();
         selectMachine(in.host); // the list shows that machine's threads

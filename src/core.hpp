@@ -33,7 +33,6 @@ public:
     [[nodiscard]] bool anyBusy() const;
 
     static constexpr size_t kQueueLimit = 2048; // lines per client; past it the client resubscribes
-    static constexpr size_t kWarm = 3; // idle agents kept running after a client leaves their thread
 
 private:
     struct Shown { // what the clients were last told about a thread
@@ -62,7 +61,6 @@ private:
     std::map<ClientId, Client> clients_;
     ClientId nextClient_ = 1;
     int nextThread_ = 1;
-    long long leaves_ = 0;
     bool changed_ = false;
     bool stop_ = false;
 };

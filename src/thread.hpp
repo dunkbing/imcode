@@ -113,6 +113,7 @@ public:
     void markRead();
     void dropQueued(size_t index);
     void setWorktree(bool on);
+    void requestRemove();         // mirrored: the core removes it and tells every window
 
     // the project this belongs to: its folder, also when the work happens in a worktree
     [[nodiscard]] const std::string& projectDir() const {

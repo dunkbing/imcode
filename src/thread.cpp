@@ -1265,3 +1265,9 @@ void Thread::setWorktree(bool on) {
         link_->call(linkId_, "thread.setWorktree", {{"value", on}});
     }
 }
+
+void Thread::requestRemove() {
+    if (link_) {
+        link_->call(linkId_, "thread.remove", {});
+    }
+}

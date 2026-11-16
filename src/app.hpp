@@ -4,6 +4,8 @@
 #include "platform.hpp"
 #include "acp_host/host.hpp"
 #include "acp_host/registry.hpp"
+#include "core_client.hpp"
+#include "core_link.hpp"
 #include "git.hpp"
 #include "git_graph.hpp"
 #include "history.hpp"
@@ -313,6 +315,15 @@ struct App : imshell::Delegate {
     void applyTray();                                 // the tray icon follows data.keepRunning
 
     void save();
+    // attached to a core (IMCODE_ATTACH=1, docs/core.md): the threads are mirrors and the agents run there
+    std::unique_ptr<CoreLink> link;
+    std::unique_ptr<CoreClient> client;
+    nlohmann::json lastState;                  // what the core was last told or told us
+    void pushState();                          // the lists and picks the core owns, when they changed
+    Thread* addThread(std::unique_ptr<Thread> t, std::function<void(Thread&)> then = {}); // null while the core makes it
+    void forgetThread(Thread* t);              // before it leaves the list
+    void selectThread(const Thread& t);
+    bool attach();
     void trackWindow(); // the window rect, saved a moment after it stops changing
     void applyTheme(const std::string& id); // an imshell theme, kept in the saved data
     void startScan();

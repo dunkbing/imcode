@@ -254,21 +254,18 @@ void App::sidebar() {
         ImGui::PopID();
     }
     if (renamed >= 0) {
-        data.threads[renamed]->title = cut(renameText, 80);
-        data.threads[renamed]->renamed = true;
+        data.threads[renamed]->rename(cut(renameText, 80));
         renaming = -1;
         save();
     }
     if (togglePin >= 0) {
         Thread& t = *data.threads[togglePin];
-        t.pinnedAt = t.pinnedAt ? 0 : static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                                                 std::chrono::system_clock::now().time_since_epoch()).count());
+        t.setPinned(!t.pinnedAt);
         trace::act("thread-pin", std::format("pinned={}", t.pinnedAt > 0));
         save();
     }
     if (toggleArchive >= 0) {
-        data.threads[toggleArchive]->archived = !data.threads[toggleArchive]->archived;
-        data.threads[toggleArchive]->pinnedAt = 0; // archiving unpins
+        data.threads[toggleArchive]->setArchived(!data.threads[toggleArchive]->archived); // archiving unpins
         if (toggleArchive == current) {
             current = -1; // out of the list it was opened from
         }
@@ -449,11 +446,14 @@ void App::sidebar() {
     }
 
     if (remove >= 0) {
-        const bool wasCurrent = remove == current;
-        terminals.erase(data.threads[remove].get());
-        data.threads.erase(data.threads.begin() + remove); // stops its agent
-        current = wasCurrent ? -1 : current - (remove < current ? 1 : 0);
-        save();
+        if (client) { // the core removes it and tells every window
+            data.threads[remove]->requestRemove();
+            remove = -1;
+        } else {
+            forgetThread(data.threads[remove].get());
+            data.threads.erase(data.threads.begin() + remove); // stops its agent
+            save();
+        }
     } else if (open >= 0) {
         select(open);
     }

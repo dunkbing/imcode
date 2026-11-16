@@ -292,6 +292,9 @@ void App::setup() {
     });
     dataDir_ = dir;
     data = Store::load(dataDir_);
+    if (std::getenv("IMCODE_ATTACH")) {
+        attach();
+    }
     sidebarWidth = data.sidebarWidth;
     files.width = data.filesWidth;
     files.treeWidth = data.treeWidth;
@@ -327,7 +330,17 @@ void App::setup() {
             where = projectOn(data.machine);
         }
         if (where >= 0) {
-            newThread(where, agent);
+            // a long-lived core keeps the empty thread an earlier launch made: it is used again, not stacked
+            const Store::Project& at = data.projects[where];
+            const auto spare = client ? std::ranges::find_if(data.threads, [&](const auto& t) {
+                return !t->archived && t->sessionId.empty() && t->items.empty() && t->host == at.host && t->projectDir() == at.cwd &&
+                       (agent.empty() || t->agentId == agent);
+            }) : data.threads.end();
+            if (spare != data.threads.end()) {
+                select(static_cast<int>(spare - data.threads.begin()));
+            } else {
+                newThread(where, agent);
+            }
         }
     }
     // ui checks: IMCODE_DEV_SEND=<text> starts a thread in the first project before any frame
@@ -490,7 +503,85 @@ void App::save() {
     data.filesWidth = files.width;
     data.treeWidth = files.treeWidth;
     data.terminalHeight = terminalHeight;
+    if (client) { // the core keeps the threads: this window saves its own settings
+        Store::saveSettings(dataDir_, data);
+        pushState();
+        return;
+    }
     Store::save(dataDir_, data);
+}
+
+// IMCODE_ATTACH=1: the threads run in a core (started when none runs) and this window mirrors them
+bool App::attach() {
+    const int fd = CoreServer::attach(dataDir_, true);
+    if (fd < 0) {
+        trace::warn("core", "no core to attach to: the threads run in this window");
+        return false;
+    }
+    link = std::make_unique<CoreLink>(fd);
+    link->onArrive = [] { AcpHost::wake(); };
+    client = std::make_unique<CoreClient>(data, [this](const std::string& line) { link->write(line); });
+    client->onRemoved = [this](Thread& t) { forgetThread(&t); };
+    client->onState = [this] { lastState = Store::stateJson(data); };
+    data.threads.clear(); // the core's are the ones that count
+    client->start();
+    for (int i = 0; i < 600 && !client->ready() && !link->closed(); ++i) { // up to 3 s for the first snapshot
+        for (const auto& line : link->take()) {
+            client->feed(line);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if (!client->ready()) {
+        trace::warn("core", "the core did not answer: the threads run in this window");
+        client.reset();
+        link.reset();
+        data = Store::load(dataDir_);
+        return false;
+    }
+    return true;
+}
+
+void App::pushState() {
+    if (!client || !client->ready()) {
+        return;
+    }
+    const nlohmann::json now = Store::stateJson(data);
+    if (now != lastState) {
+        lastState = now;
+        client->request("state.set", now);
+    }
+}
+
+Thread* App::addThread(std::unique_ptr<Thread> t, std::function<void(Thread&)> then) {
+    if (!client) {
+        Thread* ref = t.get();
+        data.threads.push_back(std::move(t));
+        if (then) {
+            then(*ref);
+        }
+        return ref;
+    }
+    client->create({{"cwd", t->cwd}, {"agent", t->agentId}, {"host", t->host}, {"root", t->root}, {"title", t->title},
+                    {"session", t->sessionId}, {"updated", t->updatedAt}, {"worktree", t->wantWorktree}, {"wanted", t->wanted}},
+                   std::move(then));
+    return nullptr;
+}
+
+void App::forgetThread(Thread* t) {
+    terminals.erase(t);
+    const auto at = std::ranges::find_if(data.threads, [&](const auto& owned) { return owned.get() == t; });
+    if (at == data.threads.end()) {
+        return;
+    }
+    const int i = static_cast<int>(at - data.threads.begin());
+    current = i == current ? -1 : current - (i < current ? 1 : 0);
+}
+
+void App::selectThread(const Thread& t) {
+    const auto at = std::ranges::find_if(data.threads, [&](const auto& owned) { return owned.get() == &t; });
+    if (at != data.threads.end()) {
+        select(static_cast<int>(at - data.threads.begin()));
+    }
 }
 
 bool App::agentOn(const std::string& id) const {
@@ -601,12 +692,14 @@ void App::newThread(int projectIndex, std::string agentId, const char* via) {
     data.lastAgent = agentId;
     save();
     dropDraft();
-    data.threads.push_back(std::make_unique<Thread>(p.cwd, agentId, p.host));
-    data.threads.back()->wanted = data.defaults[agentId];
-    data.threads.back()->seedConfig(); // the picker shows the agent's last options with these laid over them
+    auto made = std::make_unique<Thread>(p.cwd, agentId, p.host);
+    made->wanted = data.defaults[agentId];
+    made->seedConfig(); // the picker shows the agent's last options with these laid over them
     project = projectIndex;
-    current = -1;
-    select(static_cast<int>(data.threads.size()) - 1);
+    addThread(std::move(made), [this](Thread& t) {
+        current = -1;
+        selectThread(t);
+    });
 }
 
 namespace {
@@ -625,6 +718,21 @@ void App::hostLoop() {
     std::unique_lock lock(hostMutex);
     while (!hostStop) {
         bool changed = false;
+        if (client) { // what the core sent; a dropped link is dialled again every two seconds, never by starting a core
+            for (const auto& line : link->take()) {
+                client->feed(line);
+            }
+            static long long redialAt = 0;
+            if (link->closed() && nowMs() - redialAt > 2000) {
+                redialAt = nowMs();
+                client->lost();
+                if (const int fd = CoreServer::attach(dataDir_, false); fd >= 0) {
+                    link = std::make_unique<CoreLink>(fd);
+                    link->onArrive = [] { AcpHost::wake(); };
+                    client->start();
+                }
+            }
+        }
         // sessions an agent reported for its folder, and the thread that asked
         std::vector<acp::SessionInfo> fresh;
         const Thread* from = nullptr;
@@ -689,7 +797,7 @@ void App::hostLoop() {
             if (stamp >> std::get_time(&when, "%Y-%m-%dT%H:%M:%S")) {
                 thread->updatedAt = timegm(&when);
             }
-            data.threads.push_back(std::move(thread));
+            addThread(std::move(thread));
             changed = true;
         }
         // a new thread gets its session id a moment after it is opened
@@ -717,7 +825,7 @@ void App::hostLoop() {
                     thread->title = f.title;
                     thread->sessionId = f.sessionId;
                     thread->updatedAt = f.updatedAt;
-                    data.threads.push_back(std::move(thread));
+                    addThread(std::move(thread));
                     changed = true;
                 }
             }

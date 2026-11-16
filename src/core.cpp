@@ -204,11 +204,7 @@ Thread& Core::need(const json& params) {
 }
 
 json Core::stateOf() const {
-    json projects = json::array();
-    for (const auto& p : data_.projects) {
-        projects.push_back({{"host", p.host}, {"cwd", p.cwd}});
-    }
-    return {{"agents", data_.agents}, {"machines", data_.machines}, {"importAsked", data_.importAsked}, {"defaults", data_.defaults}, {"projects", projects}};
+    return Store::stateJson(data_);
 }
 
 json Core::snapshotOf(const std::string& id, const Thread& t, const json* resume) {
@@ -314,24 +310,6 @@ json Core::call(Client& client, const std::string& method, const json& params) {
         ids_.erase(&t);
         std::erase_if(data_.threads, [&](const auto& owned) { return owned.get() == &t; }); // stops its agent
         changed_ = true;
-        return json::object();
-    }
-    if (method == "thread.leave") { // the client moved off this thread, to `to`: the last few idle agents stay warm
-        t.leftAt = ++leaves_;
-        std::vector<Thread*> idle;
-        const auto to = byId_.find(params.value("to", ""));
-        for (const auto& owned : data_.threads) {
-            if (owned->hasAgent() && (to == byId_.end() || owned.get() != to->second)) {
-                idle.push_back(owned.get());
-            }
-        }
-        std::ranges::sort(idle, std::greater{}, &Thread::leftAt);
-        for (size_t i = kWarm; i < idle.size(); ++i) {
-            idle[i]->release();
-        }
-        if (!t.hasAgent()) {
-            t.release(); // a followed transcript is dropped
-        }
         return json::object();
     }
     if (method == "thread.signIn" || method == "thread.continueSignIn") {

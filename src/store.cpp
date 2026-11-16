@@ -186,3 +186,13 @@ namespace Store {
     }
 
 } // namespace Store
+
+namespace Store {
+    nlohmann::json stateJson(const Data& data) {
+        nlohmann::json projects = nlohmann::json::array();
+        for (const auto& p : data.projects) {
+            projects.push_back({{"host", p.host}, {"cwd", p.cwd}});
+        }
+        return {{"agents", data.agents}, {"machines", data.machines}, {"importAsked", data.importAsked}, {"defaults", data.defaults}, {"projects", projects}};
+    }
+} // namespace Store
