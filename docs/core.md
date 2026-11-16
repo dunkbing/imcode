@@ -1,6 +1,6 @@
 # Core: a background server for threads
 
-Status: design; the pure parts and a core object around the existing threads are being built, the window does not use it yet.
+Status: steps 1 to 3 below are built (the wire form and event log, the core object, `imcode --core` and `--connect` on macOS and Linux); the window does not use the core yet, and nothing here is released.
 
 ## Why
 
@@ -33,6 +33,18 @@ window / phone / script  --attach-->  core  --stdio-->  agent (ACP)
   The core is the same code behind the same API either way, so the window can drive an in-process core with plain calls and a remote core over the socket.
 
 If a feature only makes sense with a window to return to, it stays in the client.
+
+## Trying it
+
+```sh
+imcode --core &                      # a core for the data folder (IMCODE_DATA_DIR or the default)
+( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"subscribe","params":{}}'; sleep 5 ) | imcode --connect
+```
+
+The core takes `core.lock` in the data folder (a second one exits quietly), loads `threads.json`, and binds `core.sock` last.
+The window must not run on the same data folder at the same time yet: both would write `threads.json`.
+A thread's transcript is not loaded until a client calls `thread.open`, since the agent holds it and replays it on `session/load`.
+`imcode --connect` relays stdin and stdout to the socket, so `ssh host imcode --connect` reaches a remote core.
 
 ## Phases
 

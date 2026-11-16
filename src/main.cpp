@@ -1,6 +1,7 @@
 #include "tip.hpp"
 #include "platform.hpp"
 #include "app.hpp"
+#include "core_server.hpp"
 #if !TARGET_OS_IPHONE
 #include <GLFW/glfw3.h>
 #endif
@@ -1779,6 +1780,14 @@ bool imcodeCreateShell() {
 }
 #else
 int main(int argc, char** argv) {
+#if !TARGET_OS_IPHONE
+    // a core without a window, or the relay to one (docs/core.md)
+    if (argc > 1 && (std::string_view(argv[1]) == "--core" || std::string_view(argv[1]) == "--connect")) {
+        const char* dataDir = std::getenv("IMCODE_DATA_DIR");
+        const std::filesystem::path dir = dataDir ? dataDir : imshell::DataDir("imcode");
+        return std::string_view(argv[1]) == "--core" ? CoreServer::run(dir) : CoreServer::connect(dir);
+    }
+#endif
     imshell::Config config;
     config.title = "ImCode";
     config.appName = "imcode";
