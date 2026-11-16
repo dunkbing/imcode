@@ -1,6 +1,6 @@
 # Core: a background server for threads
 
-Status: design, nothing built yet.
+Status: design; the pure parts and a core object around the existing threads are being built, the window does not use it yet.
 
 ## Why
 
@@ -13,37 +13,49 @@ A connecting step appears only when the server itself is stopped.
 
 ## Shape
 
+ImCode is not a terminal tool.
+Its unit is a **thread**: one agent in one folder (here or on another machine), with a transcript of structured items (messages, thoughts, tool calls with diffs, plans, permission and sign-in prompts), a queue of messages, and the agent's own options (model, mode, effort).
+Around the threads sit projects (folders), machines (ssh hosts), the files and changes of a thread's folder, and a terminal panel.
+So nothing here streams screen bytes: clients receive items and records, and the one byte stream in the product, the terminal panel, stays in the client until a later phase.
+
 ```
-window / phone / terminal client  --attach-->  core  --stdio-->  agent (ACP)
-        (draws, holds focus)                  (owns threads)     (one per thread)
+window / phone / script  --attach-->  core  --stdio-->  agent (ACP)
+  (draws, holds focus)             (owns threads)     (one per thread)
 ```
 
 - **core**: `imcode --core`, the same binary with no window.
-  It owns the agent processes, the threads and their transcripts, the permission prompts, the queue of messages, and `threads.json`.
-- **client**: anything that draws.
-  The desktop window, the phone, and later a terminal client.
-  A client keeps only what is its own: window size, focus, scroll, the open file, a draft being typed.
+  It owns the agent processes, the threads and their transcripts, the permission prompts, the queue of messages, the machines and their ssh links, the project list, and `threads.json`.
+- **client**: anything that draws: the desktop window, the phone, a script.
+  A client keeps only what is its own: window size, panel widths, theme, focus, scroll, the open file, a draft being typed.
 - One core per machine and user.
   A remote host runs its own core, and the local client reaches it through the transport below.
+- The default stays a single process: the window and the core in one, as today.
+  The core is the same code behind the same API either way, so the window can drive an in-process core with plain calls and a remote core over the socket.
 
-The core is a runtime, not a layout.
 If a feature only makes sense with a window to return to, it stays in the client.
 
 ## Phases
 
-1. **In-process core.**
-   Split today's `Thread`, `Store` and agent code behind the API below, but keep the core inside the window process, talking to the client by direct calls.
-   No behavior change; the headless UI checks keep running.
-2. **Local core.**
-   `imcode --core` listens on a socket; the window starts it when missing and attaches.
-   Closing the window leaves it running.
-3. **Remote core.**
+Order matters: the core is built as a second consumer of `Thread` first, and the window moves onto it only once it is proven.
+The window reads `Thread` fields directly in many places (`items`, `Item&` in the thread view and main), so switching it is a separate, large step.
+
+1. **Pure parts.**
+   The wire form of an item, the per-thread event log and the client mirror, with unit tests.
+2. **A core object around the existing threads.**
+   It polls them, turns changes into events by diffing the transcript after each poll, and offers the calls below, tested in process.
+3. **`imcode --core` and `--connect`.**
+   A process with no window: the lock, the socket, the loop.
+   The window does not start a core yet, so two writers never share `threads.json`.
+4. **The window as a client.**
+   It attaches to a core instead of owning threads; closing it leaves the threads running.
+5. **Remote core.**
    The app installs the same binary on a host (as it already does for the helper), and the client talks to it over the existing ssh connection.
    This closes the roadmap item for runs that survive a disconnect.
-4. **Phone and others.**
+6. **Phone and others.**
    The phone attaches to a core reachable over ssh, a LAN or a tailnet.
+   Files, changes and the terminal go through the core as calls and one byte channel.
 
-Each phase ships on its own; phase 1 is the large refactor and is worth doing even if nothing else follows.
+Each step ships on its own.
 
 ## Transport
 
@@ -102,7 +114,7 @@ Streaming text arrives as `item` events that replace the last item, coalesced to
 
 ### Calls
 
-One method table is the single source of truth: the client calls, the headless tests and the published schema are all generated from it.
+One method table is the single source of truth: the client calls and the tests use it (a plain table in the code, no generator), and the schema of each release is kept.
 Examples: `thread.create`, `thread.send`, `thread.interrupt`, `thread.setOption`, `permission.answer`, `thread.archive`, `thread.history {before}`, `files.read`, `files.list`, `git.status`.
 Errors carry a stable `kind` and a hint, so a client can react without parsing text.
 
@@ -120,12 +132,19 @@ Focus, scroll and draft text are not documents, they stay in each client.
 
 | Core | Client |
 |---|---|
-| agent processes and their stdio | rendering, fonts, theme |
-| threads, transcripts, queued messages | window size, focus, scroll |
-| permission and sign-in prompts waiting for an answer | the draft being typed |
-| per-host ssh connections and their state | which thread is open on this screen |
-| file and git reads for a thread's folder | the file viewer's open file |
-| `threads.json` and the options cache | notifications shown to this user |
+| agent processes and their stdio | rendering, fonts, theme, panel sizes |
+| threads, transcripts, queued messages, options | window size and place, focus, scroll |
+| permission and sign-in prompts waiting for an answer | the draft being typed, which thread is open here |
+| the project list, the machines and their ssh links | the sidebar's filter and the open file |
+| files and git of a thread's folder: tree, file reads, changes, worktrees | notifications shown to this user |
+| a thread's turn changes (folder trees before and after) | the terminal panel (until the later phase) |
+| a transcript another client (the agent's own cli) is writing: followed and shown | |
+| earlier conversations found in the agent's history, offered once per machine | |
+| `threads.json` for all of the above | |
+
+From today's saved data: `agents`, `machines`, `projects`, `threads`, `defaults`, `options`, `importAsked`, `lastAgent` and the thread fields (`title`, `session`, `pinned`, `archived`, `updated`) belong to the core.
+`theme`, `window`, `layout` (panel sizes), `sidebarHidden`, `filter`/`filters`, `last` (the open thread) and the notify toggles belong to the client, saved by it (and later synced per device), since a phone and a desktop want different ones.
+`onboarded` is per device too.
 
 Every thread has exactly one owner, its core.
 A second screen sees the same transcript, and either can answer a prompt: the first answer wins, the other sees it resolved.
@@ -183,7 +202,7 @@ So each thread keeps its own append-only event log with its own sequence, and th
 
 - A client remembers the last sequence it applied for each thread and asks `subscribe {resume: {thread: seq}}`.
 - If the core still holds those events it sends only the missing ones, otherwise a snapshot of that thread alone, never of every thread.
-- Sequences are stable across restarts because the log is on disk, so a core restart does not force every client to start over.
+- The ring is in memory, since the agent holds the transcript and replays it, so a resume is valid only for the same core instance (an id sent in the subscribe reply); a restarted core makes every client take a snapshot of the threads it watches.
 - A calm client costs the core nothing: no snapshot is built for a subscriber that is up to date.
 - Events carry the thread id, so a client that watches one thread asks for one thread's events and nothing else.
 
@@ -244,7 +263,7 @@ A core started once lives for days, so its own environment goes stale: the ssh-a
 - A second client is an equal: it can send, interrupt and answer.
 - A mutation made by one screen reaches every other as an event, never as a poll.
 - Notifications are decided by the core (a thread needs an answer, a turn finished) and delivered by the client that is in use; when no client is attached, none is shown, and the next attach shows what was missed.
-- A client that cannot draw (a script, a terminal) can use the same calls, which makes headless tests of the UI-free logic cheap.
+- A client that cannot draw (a script) can use the same calls, which makes headless tests of the UI-free logic cheap.
 
 ## Security
 
