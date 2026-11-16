@@ -1,0 +1,5 @@
+# the agent menu open: icon and name per agent in a fixed order, no check mark or other mark of the last one used
+DEV="none"
+LASTAGENT="gemini"
+INPUT="10 click 199 18"
+FRAMES=30

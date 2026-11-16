@@ -614,31 +614,20 @@ void App::sidebarButtons() {
     if (ImGui::IsItemHovered()) {
         tip("Add project");
     }
-    // a click starts a thread with the last agent used; the chevron, a right click or option-click picks another
+    // one New thread button: it opens the agents to start with (the last one used is kept for the other ways in)
     ImGui::SameLine(0, 6);
-    const bool newClicked = barButton(ICON_FA_PEN_TO_SQUARE, false);
-    const ImVec2 penMin = ImGui::GetItemRectMin();
-    const bool menuAsked = (newClicked && ImGui::GetIO().KeyAlt) || ImGui::IsItemClicked(ImGuiMouseButton_Right);
-    if (newClicked && !menuAsked) {
-        newThread(project);
+    if (barButton(ICON_FA_PEN_TO_SQUARE, false)) {
+        ImGui::OpenPopup("newAgent");
     }
     if (ImGui::IsItemHovered()) {
         tip("New thread");
     }
-    ImGui::SameLine(0, 0);
-    const bool chevron = barButton(ICON_FA_ANGLE_DOWN, false, false, TARGET_OS_IPHONE ? 22.0f : 16.0f);
-    if (ImGui::IsItemHovered()) {
-        tip("New thread with another agent");
-    }
-    if (chevron || menuAsked) {
-        ImGui::OpenPopup("newAgent");
-    }
-    newThreadMenu(ImVec2(penMin.x, ImGui::GetItemRectMax().y + 6));
+    newThreadMenu(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + 6));
 }
 
 void App::newThreadMenu(ImVec2 below) {
     const Colors colors = themeColors();
-    const float width = std::min(260.0f, ImGui::GetIO().DisplaySize.x - 16);
+    const float width = std::min(340.0f, ImGui::GetIO().DisplaySize.x - 16);
     ImGui::SetNextWindowPos(ImVec2(std::clamp(below.x, 8.0f, ImGui::GetIO().DisplaySize.x - width - 8), below.y));
     ImGui::SetNextWindowSize(ImVec2(width, 0));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, colors.mantle);
@@ -652,22 +641,43 @@ void App::newThreadMenu(ImVec2 below) {
     }
     const auto& catalog = AcpAgents::catalog();
     const auto on = agentsOn();
-    const std::string last = std::ranges::any_of(on, [&](const AcpAgentDef* d) { return d->id == data.lastAgent; }) ? data.lastAgent : on.front()->id;
-    for (const AcpAgentDef* agent : on) {
+    // up/down move the lit row, enter starts the thread, escape closes: it is the way to a new thread
+    static int lit = 0;
+    if (ImGui::IsWindowAppearing()) {
+        lit = 0;
+    }
+    const int count = static_cast<int>(on.size());
+    if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) {
+        lit = (lit + 1) % count;
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) {
+        lit = (lit + count - 1) % count;
+    }
+    const bool enter = ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter);
+    for (int i = 0; i < count; ++i) {
+        const AcpAgentDef* agent = on[i];
         const size_t index = static_cast<size_t>(agent - catalog.data());
         // only this computer is known: an agent that is not set up yet starts a download when it is picked; elsewhere none is known
         const bool missing = data.machine.empty() && scanned && index < scan.ready.size() && !scan.ready[index];
         const float height = ImGui::GetFrameHeight() + 4;
         const ImVec2 at = ImGui::GetCursorScreenPos();
-        if (ImGui::Selectable(("##a" + agent->id).c_str(), false, ImGuiSelectableFlags_None, ImVec2(0, height))) {
-            newThread(project, agent->id, "menu");
+        const bool clicked = ImGui::Selectable(("##a" + agent->id).c_str(), i == lit, ImGuiSelectableFlags_None, ImVec2(0, height));
+        if (ImGui::IsItemHovered() && ImGui::GetIO().MouseDelta.x + ImGui::GetIO().MouseDelta.y != 0) {
+            lit = i; // the mouse moves the lit row too
         }
         ImDrawList* draw = ImGui::GetWindowDrawList();
         agentIconAt(agent->id, ImVec2(at.x + 6, std::floor(at.y + (height - 16) * 0.5f)), 16);
         const float textY = at.y + (height - ImGui::GetTextLineHeight()) * 0.5f;
         draw->AddText(ImVec2(at.x + 30, textY), ImGui::GetColorU32(missing ? colors.overlay1 : colors.text), agent->name.c_str());
-        const char* tail = agent->id == last ? ICON_FA_CHECK : missing ? "sets up first" : "";
-        draw->AddText(ImVec2(at.x + width - 12 - ImGui::CalcTextSize(tail).x - 6, textY), ImGui::GetColorU32(colors.overlay1), tail);
+        if (missing) {
+            const char* tail = "sets up first";
+            draw->AddText(ImVec2(at.x + width - 12 - ImGui::CalcTextSize(tail).x - 6, textY), ImGui::GetColorU32(colors.overlay1), tail);
+        }
+        if (clicked || (enter && i == lit)) {
+            newThread(project, agent->id, "menu");
+            ImGui::CloseCurrentPopup();
+            break;
+        }
     }
     ImGui::EndPopup();
 }

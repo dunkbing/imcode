@@ -19,6 +19,9 @@
 #include "colors.hpp"
 #include "imshell/title_bar.hpp"
 #include "imshell/tray.hpp"
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+#include <CoreGraphics/CoreGraphics.h>
+#endif
 #include "imshell/notifications.hpp"
 #include "imshell/updater.hpp"
 #include <algorithm>
@@ -157,6 +160,39 @@ std::string ago(long long unixSeconds) {
            : s < 3600       ? std::format("{}m", s / 60)
            : s < 86400      ? std::format("{}h", s / 3600)
                             : std::format("{}d", s / 86400);
+}
+
+// the modifiers the os says are down against the ones imgui holds: a key-up that never reached the window (a native
+// menu, the input method, a screenshot overlay) leaves imgui with a stuck Shift, which makes Left extend a selection
+// and Enter a new line. the os is the truth: imgui is told, and the disagreement is logged
+static void syncModifiers() {
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+    ImGuiIO& io = ImGui::GetIO();
+    const CGEventFlags os = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState);
+    const struct {
+        ImGuiKey key;
+        CGEventFlags flag;
+        bool imgui;
+        const char* name;
+    } mods[] = {{ImGuiMod_Shift, kCGEventFlagMaskShift, io.KeyShift, "shift"},
+                {ImGuiMod_Ctrl, kCGEventFlagMaskControl, io.KeyCtrl, "ctrl"},
+                {ImGuiMod_Alt, kCGEventFlagMaskAlternate, io.KeyAlt, "alt"},
+                {ImGuiMod_Super, kCGEventFlagMaskCommand, io.KeySuper, "cmd"}};
+    static unsigned logged = 0; // the mismatches already reported: one line per change, not per frame
+    unsigned now = 0;
+    for (int i = 0; i < 4; ++i) {
+        const bool down = (os & mods[i].flag) != 0;
+        if (mods[i].imgui == down) {
+            continue;
+        }
+        now |= 1u << i;
+        if (!(logged & (1u << i))) {
+            trace::event("modifier.mismatch", std::format("{} imgui={} os={} frame={}", mods[i].name, mods[i].imgui, down, ImGui::GetFrameCount()));
+        }
+        io.AddKeyEvent(mods[i].key, down);
+    }
+    logged = now;
+#endif
 }
 
 // a tray icon must be showing, else a hidden window could not be brought back
@@ -690,6 +726,11 @@ void App::hostLoop() {
             historyAtMs = nowMs();
             historyOp.start([] { return History::scan(); });
         }
+        // an idle loop draws nothing, so a caret would stay in whichever phase it was last drawn: beat a few frames while one is typed in
+        if (static long long blinkAt = 0; textInput && nowMs() - blinkAt >= 400) {
+            blinkAt = nowMs();
+            imshell::requestFrames(std::chrono::milliseconds(80));
+        }
         hostWake.wait_for(lock, std::chrono::milliseconds(250));
     }
 }
@@ -953,6 +994,8 @@ void App::frame() {
         frameSpan.note(std::format("cause=host-lock {:.0f} ms ({})", waited, hostLastSlow));
     }
     lastFrameMs = nowMs();
+    textInput = ImGui::GetIO().WantTextInput;
+    syncModifiers();
     static bool trayMade = false;
     if (!std::exchange(trayMade, true)) {
         applyTray();

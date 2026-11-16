@@ -645,7 +645,10 @@ void App::composer(Thread& t, float width) {
     ImGui::BeginDisabled(t.watching());
     const bool enterNow = ImGui::IsKeyPressed(ImGuiKey_Enter, false);
     const std::string before = enterNow ? input : "";
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0)); // the text starts at the box's own padding
+    // the text sits at the box's own padding: the field is drawn 2 px up and left with 2 px of its own padding, so the caret
+    // (a 1 px line at the text start) is inside the field's clip rect rather than on its edge
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2, 2));
+    ImGui::SetCursorPos(ImVec2(inputAt.x - 2, inputAt.y - 2));
     bool send = ImGui::InputTextMultiline(
         "##input", input, sizeof(input), ImVec2(-FLT_MIN, inputHeight),
         ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CtrlEnterForNewLine |
@@ -662,6 +665,7 @@ void App::composer(Thread& t, float width) {
         },
         &picker);
     ImGui::PopStyleVar();
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 2); // what the field took above itself
     // to find why enter does nothing: every press while the field is active, and what it did
     // (a press that sends deactivates the field in the same frame: active is false then)
     if (enterNow) {
@@ -1757,6 +1761,15 @@ void App::threadBody(Thread& t) {
     scrollTally.shift(shiftAbove);
     ImGui::PopTextWrapPos();
     ImGui::Unindent(left);
+    // the composer covers the bottom `grown` of this child: a spacer of that height below the content lets the last line scroll
+    // up above it, and sits below the text so growing the composer moves nothing
+    static std::map<const Thread*, std::pair<float, float>> spacer; // per thread: the spacer and the content end of the frame before
+    const float contentEnd = ImGui::GetCursorPosY();
+    if (grown > 0) {
+        ImGui::Dummy(ImVec2(0, grown));
+    }
+    const auto [lastGrown, lastEnd] = spacer[&t]; // scroll max still holds last frame's spacer
+    spacer[&t] = {grown, contentEnd};
     // a scroll up while history is still arriving stops the pull to the end. over a code block (a
     // child window) or with the composer focused a plain hover test fails, and the view would be
     // pulled back every frame; a view clearly above where the pull put it counts too (scrollbar, keys)
@@ -1781,8 +1794,10 @@ void App::threadBody(Thread& t) {
     } else if (find.jump && find.at < static_cast<int>(find.hits.size()) && find.itemY[find.hits[find.at]] >= 0) {
         ImGui::SetScrollY(std::max(0.0f, find.itemY[find.hits[find.at]] - 60));
         find.jump = false;
-    } else if (!find.open && ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 2) {
-        ImGui::SetScrollHereY(1.0f); // at the end: a reply that grows stays in view
+    } else if (!find.open && ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - lastGrown - 2) {
+        if (contentEnd != lastEnd) { // at the end of the text: a reply that grows stays in view (a taller composer alone moves nothing)
+            ImGui::SetScrollHereY(1.0f);
+        }
     } else if (shiftAbove != 0) {
         ImGui::SetScrollY(std::max(0.0f, ImGui::GetScrollY() + shiftAbove)); // keep the text in view where it was
     }

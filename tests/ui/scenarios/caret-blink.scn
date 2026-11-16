@@ -1,0 +1,4 @@
+# the empty composer is focused: its caret (a 1 px line at the text start) is not clipped and blinks (shots half a period apart)
+DEV="new"
+FRAMES=40
+BLINK="30 622 682 8 26"

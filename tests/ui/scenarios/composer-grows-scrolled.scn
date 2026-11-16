@@ -1,0 +1,4 @@
+# the same, scrolled to the end: the last line of the transcript is fully above the taller composer
+DEV="new;wide;long"
+INPUT="100 click 900 570;105 type Please explain in detail how the transcript and the composer share the panel, so that this message wraps over many lines of the box when it is typed: the box grows upward over the end of the transcript and the text above must not move while it does, and the last line has to scroll into view above the box afterwards. Then continue with more words to make the box taller still, and more, and more.;140 wheel 900 300 -30"
+FRAMES=180

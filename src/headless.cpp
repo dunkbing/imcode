@@ -180,6 +180,8 @@ namespace {
                 }
             } else if (s.what == "move" && age == 0 && std::sscanf(s.args.c_str(), "%f %f", &x1, &y1) == 2) {
                 io.AddMousePosEvent(x1, y1); // a hover, nothing pressed
+            } else if (s.what == "stuck-shift" && age == 0) {
+                io.AddKeyEvent(ImGuiMod_Shift, true); // a Shift whose key-up never came: the os says it is up
             } else if (s.what == "type" && age == 0) {
                 io.AddInputCharactersUTF8(s.args.c_str());
             } else if (s.what == "key" && (age == 0 || age == 1)) {
@@ -190,11 +192,13 @@ namespace {
                     io.AddKeyEvent(ImGuiMod_Ctrl, age == 0);
 #endif
                 }
-                if (s.args == "shift+tab") {
+                if (s.args.starts_with("shift+")) {
                     io.AddKeyEvent(ImGuiMod_Shift, age == 0);
                 }
                 const ImGuiKey key = s.args == "enter"       ? ImGuiKey_Enter
                                      : s.args == "shift+tab" ? ImGuiKey_Tab
+                                     : s.args == "shift+left" ? ImGuiKey_LeftArrow
+                                     : s.args == "left"      ? ImGuiKey_LeftArrow
                                      : s.args == "cmd+f"     ? ImGuiKey_F
                                      : s.args == "cmd+,"     ? ImGuiKey_Comma
                                      : s.args == "esc"       ? ImGuiKey_Escape

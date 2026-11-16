@@ -22,7 +22,7 @@ golden=$root/tests/ui/golden
 run() { # <name> <out.png> [more frames]: one scenario
     name=$1
     out=$2
-    unset DEV INPUT FRAMES WINDOW FILES HOST OPTIONS AGENT STABLE SERIES INK SETUP DIVIDER THREADS MACHINE REMOTE_MS PROJECTS FILTERS MACHINES EXPECT ABSENT LASTAGENT
+    unset SAME BLINK DEV INPUT FRAMES WINDOW FILES HOST OPTIONS AGENT STABLE SERIES INK SETUP DIVIDER THREADS MACHINE REMOTE_MS PROJECTS FILTERS MACHINES EXPECT ABSENT LASTAGENT
     . "$scn/$name.scn"
     FRAMES=$(( ${FRAMES:-40} + ${3:-0} ))
     work=$(mktemp -d "${TMPDIR:-/tmp}/imcode-dev.XXXXXX")
@@ -149,6 +149,35 @@ check)
         fi
         run "$name" "$shots/$name.png" || { failed=1; continue; }
         # layout shifting: the same scenario run for more frames must look the same (a caret blink aside)
+        # SAME="<frames later (negative: earlier)> <x> <y> <w> <h>": that region must be identical in both shots (text above a growing composer stays put)
+        same=$(sed -n 's/^SAME=//p' "$scn/$name.scn" | tr -d '"')
+        if [ -n "$same" ] && [ "$update" = no ]; then
+            read -r sf sx sy sw sh <<SAMEEOF
+$same
+SAMEEOF
+            run "$name" "$shots/$name-same.png" "$sf" || { failed=1; continue; }
+            moved=$(magick compare -metric AE -fuzz 2% "$shots/$name.png[${sw}x${sh}+${sx}+${sy}]" "$shots/$name-same.png[${sw}x${sh}+${sx}+${sy}]" null: 2>&1 || true)
+            moved=${moved%%[. ]*}
+            if [ "${moved:-0}" -gt 60 ] 2> /dev/null; then
+                mkdir -p "$build/ui-actual" && cp "$shots/$name-same.png" "$build/ui-actual/$name-same.png" && cp "$shots/$name.png" "$build/ui-actual/$name.png"
+                echo "FAIL $name: $moved pixels of the region changed between the two shots $sf frames apart"
+                failed=1
+            fi
+        fi
+        # BLINK="<frames later> <x> <y> <w> <h>": the caret's column (pixels) must differ between the two shots, or it never blinks (or is clipped)
+        blink=$(sed -n 's/^BLINK=//p' "$scn/$name.scn" | tr -d '"')
+        if [ -n "$blink" ] && [ "$update" = no ]; then
+            read -r bf bx by bw bh <<BLINKEOF
+$blink
+BLINKEOF
+            run "$name" "$shots/$name-blink.png" "$bf" || { failed=1; continue; }
+            lit=$(magick compare -metric AE "$shots/$name.png[${bw}x${bh}+${bx}+${by}]" "$shots/$name-blink.png[${bw}x${bh}+${bx}+${by}]" null: 2>&1 || true)
+            lit=${lit%%[. ]*}
+            if [ "${lit:-0}" -eq 0 ] 2> /dev/null; then
+                echo "FAIL $name: the caret column is the same $bf frames apart (no caret, or no blink)"
+                failed=1
+            fi
+        fi
         stable=$(sed -n 's/^STABLE=//p' "$scn/$name.scn" | tr -d '"')
         if [ -n "$stable" ] && [ "$update" = no ]; then
             run "$name" "$shots/$name-later.png" "$stable" || { failed=1; continue; }

@@ -293,6 +293,7 @@ struct App : imshell::Delegate {
     void linkPoll();
     std::atomic<bool> hostStop{false};
     std::atomic<long long> lastFrameMs{0}; // no frame for a while = nobody is looking
+    std::atomic<bool> textInput{false}; // a text field is being typed in: the host thread beats frames for its caret to blink
     void hostLoop();
     void stopHost();
 

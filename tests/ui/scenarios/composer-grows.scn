@@ -1,0 +1,5 @@
+# a long message grows the composer over the end of a long transcript: the text above it does not move
+DEV="new;wide;long"
+INPUT="100 click 900 570;105 type Please explain in detail how the transcript and the composer share the panel, so that this message wraps over many lines of the box when it is typed: the box grows upward over the end of the transcript and the text above must not move while it does, and the last line has to scroll into view above the box afterwards. Then continue with more words to make the box taller still, and more, and more."
+FRAMES=150
+SAME="-50 700 200 1500 480"
