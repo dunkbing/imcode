@@ -55,6 +55,7 @@ namespace Store {
             take("notifyFinished", out.notifyFinished);
             take("notifyOthers", out.notifyOthers);
             take("keepRunning", out.keepRunning);
+            take("keepWorking", out.keepWorking);
             if (root.contains("window")) {
                 out.window = root.value("window", std::vector<int>{});
                 if (out.window.size() != 4) {
@@ -176,6 +177,7 @@ namespace Store {
                                                  {"notifyFinished", data.notifyFinished},
                                                  {"notifyOthers", data.notifyOthers},
                                                  {"keepRunning", data.keepRunning},
+                                                 {"keepWorking", data.keepWorking},
                                                  {"window", data.window},
                                                  {"layout", {data.sidebarWidth, data.filesWidth, data.treeWidth, data.terminalHeight}}});
     }

@@ -429,3 +429,7 @@ std::string Core::handle(ClientId clientId, const std::string& line) {
         return errorReply(id, {"invalid", e.what()}).dump();
     }
 }
+
+int Core::busyCount() const {
+    return static_cast<int>(std::ranges::count_if(data_.threads, [](const auto& t) { return t->busy(); }));
+}

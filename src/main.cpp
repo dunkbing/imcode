@@ -2,6 +2,9 @@
 #include "platform.hpp"
 #include "app.hpp"
 #include "core_server.hpp"
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+#include "core_dock.hpp"
+#endif
 #if !TARGET_OS_IPHONE
 #include <GLFW/glfw3.h>
 #endif
@@ -208,6 +211,32 @@ bool App::closeRequested() {
     return false;
 }
 
+
+// Close Background: the core saves and exits, and so does this window. caller holds hostMutex
+// the window is closing for good: a core that is not kept goes with it
+void App::endCoreIfNotKept() {
+    if (client && client->ready() && !data.keepWorking) {
+        client->request("server.stop", {});
+    }
+}
+
+void App::closeBackground() {
+    const auto stop = [this] {
+        if (client && client->ready()) {
+            client->request("server.stop", {});
+        }
+        imshell::Quit();
+    };
+    const auto working = std::ranges::count_if(data.threads, [](const auto& t) { return t->busy(); });
+    if (working == 0) {
+        stop();
+        return;
+    }
+    imshell::Alert::show("Close Background?", std::format("{} thread{} still working. Closing stops {}.", working, working == 1 ? " is" : "s are", working == 1 ? "it" : "them"),
+                         {{"Close Background", stop, imshell::AlertButton::Style::Destructive},
+                          {"Cancel", nullptr, imshell::AlertButton::Style::Cancel}});
+}
+
 void App::applyTray() {
     if (TARGET_OS_IPHONE) {
         return;
@@ -224,11 +253,18 @@ void App::applyTray() {
         "imcode-256"
 #endif
     );
+    std::vector<imshell::tray::Item> items{{.label = "Show ImCode", .onClick = [] { imshell::ShowWindow(); }},
+                                           {.separator = true},
+                                           {.label = "Quit ImCode", .onClick = [] { imshell::Quit(); }}};
+    if (client) { // quitting leaves the threads running in the core; this stops them too
+        items.push_back({.label = "Close Background", .onClick = [this] {
+                             std::lock_guard lock(hostMutex);
+                             closeBackground();
+                         }});
+    }
     imshell::tray::Set({.tooltip = "ImCode",
                         .icon = {icon ? icon->data : nullptr, icon ? icon->size : 0},
-                        .items = {{.label = "Show ImCode", .onClick = [] { imshell::ShowWindow(); }},
-                                  {.separator = true},
-                                  {.label = "Quit ImCode", .onClick = [] { imshell::Quit(); }}},
+                        .items = items,
                         .onActivate = [] { imshell::ShowWindow(); }});
 }
 
@@ -292,7 +328,9 @@ void App::setup() {
     });
     dataDir_ = dir;
     data = Store::load(dataDir_);
-    if (std::getenv("IMCODE_ATTACH")) {
+    // IMCODE_ATTACH=1/0 forces it; headless checks run their threads in the window
+    const char* attachEnv = std::getenv("IMCODE_ATTACH");
+    if (attachEnv ? attachEnv[0] != '0' : (data.keepWorking && !std::getenv("IMCODE_SHOT"))) {
         attach();
     }
     sidebarWidth = data.sidebarWidth;
@@ -511,7 +549,7 @@ void App::save() {
     Store::save(dataDir_, data);
 }
 
-// IMCODE_ATTACH=1: the threads run in a core (started when none runs) and this window mirrors them
+// the threads run in a core (started when none runs) and this window mirrors them
 bool App::attach() {
     const int fd = CoreServer::attach(dataDir_, true);
     if (fd < 0) {
@@ -1894,6 +1932,11 @@ int main(int argc, char** argv) {
         const char* dataDir = std::getenv("IMCODE_DATA_DIR");
         const std::filesystem::path dir = dataDir ? dataDir : imshell::DataDir("imcode");
         const std::string_view mode = argv[1];
+#ifdef __APPLE__
+        if (mode == "--core") {
+            return CoreDock::run(dir); // the core with a Dock tile
+        }
+#endif
         return mode == "--core" ? CoreServer::run(dir) : mode == "--stop" ? CoreServer::stop(dir) : CoreServer::connect(dir);
     }
 #endif
@@ -1933,6 +1976,7 @@ int main(int argc, char** argv) {
         const char* frames = std::getenv("IMCODE_SHOT_FRAMES");
         const int code = runHeadless(app, shot, config.width, config.height, frames ? std::atoi(frames) : 240);
         app.stopHost();
+        app.endCoreIfNotKept();
         app.terminals.clear();
         app.data.threads.clear();
         AcpHost::setWake(nullptr);
@@ -1962,6 +2006,7 @@ int main(int argc, char** argv) {
     imshell::Markdown::Shutdown();
     // stop the shells and the agents while the loop they wake still exists, not during static teardown
     app.stopHost();
+    app.endCoreIfNotKept();
     app.terminals.clear();
     app.data.threads.clear();
     AcpHost::setWake(nullptr);

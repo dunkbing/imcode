@@ -31,6 +31,7 @@ public:
     // a client asked the core to stop (server.stop): the process saves and exits
     [[nodiscard]] bool stopRequested() const { return stop_; }
     [[nodiscard]] bool anyBusy() const;
+    [[nodiscard]] int busyCount() const;
 
     static constexpr size_t kQueueLimit = 2048; // lines per client; past it the client resubscribes
 

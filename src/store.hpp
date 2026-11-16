@@ -27,6 +27,8 @@ namespace Store {
         bool notifyAnswer = true, notifyFinished = true, notifyOthers = true;
         // closing the window hides it and the app keeps running from the tray (desktop, when a tray icon shows)
         bool keepRunning = true;
+        // threads run in a core that outlives the window (docs/core.md); off: they run in the window and quit with it
+        bool keepWorking = true;
         // panel sizes as the user dragged them: the list's width, the chat's share beside the
         // files, the file tree's width, the chat's share above the terminal
         // pixels; 0: not sized yet (the panels share the room)

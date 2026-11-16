@@ -319,6 +319,8 @@ struct App : imshell::Delegate {
     std::unique_ptr<CoreLink> link;
     std::unique_ptr<CoreClient> client;
     nlohmann::json lastState;                  // what the core was last told or told us
+    void closeBackground();                    // stop the core and quit; asks first while threads work. caller holds hostMutex
+    void endCoreIfNotKept();
     void pushState();                          // the lists and picks the core owns, when they changed
     Thread* addThread(std::unique_ptr<Thread> t, std::function<void(Thread&)> then = {}); // null while the core makes it
     void forgetThread(Thread* t);              // before it leaves the list

@@ -1,6 +1,6 @@
 # Core: a background server for threads
 
-Status: steps 1 to 3 below are built (the wire form and event log, the core object, `imcode --core` and `--connect` on macOS and Linux); the window does not use the core yet, and nothing here is released.
+Status: steps 1 to 3 are built, and the window attaches to a core (step 4) on macOS and Linux: by default, unless **Keep working in the background** is off; where no core can run (Windows, iOS) the threads run in the window as before. Remote cores, the phone and the Windows and Linux tray are not built, and nothing here is released.
 
 ## Why
 
@@ -42,7 +42,8 @@ imcode --core &                      # a core for the data folder (IMCODE_DATA_D
 ```
 
 The core takes `core.lock` in the data folder (a second one exits quietly), loads `state.json`, and binds `core.sock` last.
-The window must not run on the same data folder at the same time yet: both would write `state.json`.
+A window attaches to the core of its data folder and starts one when none runs (a detached `imcode --core`, log in `core.log`); with the setting off, or in headless checks, the window runs its threads itself and must not share the folder with a core, since both would write `state.json`.
+`IMCODE_ATTACH=1` or `0` forces either.
 A thread's transcript is not loaded until a client calls `thread.open`, since the agent holds it and replays it on `session/load`.
 `imcode --connect` relays stdin and stdout to the socket, so `ssh host imcode --connect` reaches a remote core.
 
@@ -52,14 +53,16 @@ Quitting the window leaves the core running, with its agents, local or on a remo
 Opening the window again attaches to it at once.
 Stopping the background is a separate, explicit action:
 
-- **macOS:** the Dock icon's menu has **Close Background**, which asks the core to save and exit, and quits the window too.
-  With the window closed and the core still running, the Dock icon (or the tray) shows the same menu, so there is always a way to stop it.
+- **macOS:** with no window attached, the core has its own Dock tile, and its menu reads **Running in Background**, **Open ImCode** and **Stop Running in Background** (it asks first while turns are running, saying how many); clicking the tile opens the window.
+  With a window attached the core has no tile, so there is one icon.
+  The window's tray menu (when the tray option is on) and Settings have **Close Background**, which stops the core and quits the window too.
 - **Linux and Windows:** the tray menu has the same item.
 - **Anywhere:** `imcode --stop` asks the core to save and exit (`server.stop`), and returns when it is gone.
 - A remote core is stopped the same way, through its connection, from the machine's menu in the window.
-- Stopping asks for no confirmation unless a turn is running, then it says how many.
+- Stopping asks for no confirmation unless a turn is running, then it says how many (the Dock and tray items; `--stop` does not ask).
 - Logging out or shutting down ends the core like any other process, and the next start restores the threads from the saved state.
-- A setting, **Keep working in the background** (on by default, replacing today's tray option), turns this off: quitting then stops the core as it does today.
+- A setting, **Keep working in the background** (Settings, on by default, kept per device in `settings.json`), turns this off: the window runs its threads itself and quitting stops them, as before. It takes effect the next time ImCode opens.
+  It is separate from the tray option, which only decides whether closing the window hides it.
 
 ## Phases
 

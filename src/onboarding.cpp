@@ -851,6 +851,15 @@ void App::settingsDraw() {
         }
 #if !TARGET_OS_IPHONE && !defined(__ANDROID__)
         heading("BACKGROUND", "When the window is closed");
+        if (ImGui::Checkbox("Keep working in the background, so closing the window leaves threads running", &data.keepWorking)) {
+            save();
+        }
+        if (data.keepWorking != static_cast<bool>(client)) {
+            ImGui::TextColored(colors.overlay1, "Takes effect the next time ImCode opens.");
+        }
+        if (client && ImGui::Button("Close Background")) {
+            closeBackground();
+        }
         if (ImGui::Checkbox("Keep ImCode running in the tray, so threads keep working", &data.keepRunning)) {
             save();
             applyTray();

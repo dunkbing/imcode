@@ -11,4 +11,9 @@ namespace CoreServer {
     int stop(const std::filesystem::path& dir); // asks the core to save and exit, and waits for it
     // a connected socket to the core of this folder, or -1; with `start`, a core is started first when none answers
     int attach(const std::filesystem::path& dir, bool start);
+    // what a host process (the macOS Dock tile of the core) shows and asks
+    int clients();                                      // windows and scripts attached right now
+    int working();                                      // threads running a turn
+    void requestStop();                                 // as a signal: save and exit
+    bool launchWindow(const std::filesystem::path& dir); // this program as a window, detached
 } // namespace CoreServer

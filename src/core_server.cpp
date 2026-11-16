@@ -11,6 +11,10 @@ namespace CoreServer {
         std::fprintf(stderr, "imcode: the core runs on macOS and Linux only\n");
         return 2;
     }
+    int clients() { return 0; }
+    int working() { return 0; }
+    void requestStop() {}
+    bool launchWindow(const std::filesystem::path&) { return false; }
     int attach(const std::filesystem::path&, bool) {
         return -1;
     }
@@ -29,6 +33,7 @@ namespace CoreServer {
 #include "trace.hpp"
 #include <cerrno>
 #include <chrono>
+#include <atomic>
 #include <csignal>
 #include <cstring>
 #include <fcntl.h>
@@ -51,6 +56,7 @@ extern char** environ;
 namespace CoreServer {
     namespace {
         volatile std::sig_atomic_t stopRequested = 0;
+        std::atomic<int> attachedClients{0}, workingThreads{0};
 
         // the socket beside the lock; past the length a socket path may have, a short one in a folder only this user enters
         std::string socketPath(const std::filesystem::path& dir) {
@@ -123,7 +129,7 @@ namespace CoreServer {
         }
 
         // this program as a core, detached: its own session, no terminal, its log in the data folder
-        bool spawnCore(const std::filesystem::path& dir) {
+        bool spawnSelf(const std::filesystem::path& dir, bool asCore) {
             const std::string exe = selfPath();
             if (exe.empty()) {
                 return false;
@@ -149,7 +155,7 @@ namespace CoreServer {
             posix_spawnattr_t attr;
             posix_spawnattr_init(&attr);
             posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
-            char* argv[] = {const_cast<char*>(exe.c_str()), const_cast<char*>("--core"), nullptr};
+            char* argv[] = {const_cast<char*>(exe.c_str()), asCore ? const_cast<char*>("--core") : nullptr, nullptr};
             pid_t pid = 0;
             const int rc = posix_spawn(&pid, exe.c_str(), &files, &attr, argv, envp.data());
             posix_spawn_file_actions_destroy(&files);
@@ -157,6 +163,11 @@ namespace CoreServer {
             return rc == 0;
         }
     } // namespace
+
+    int clients() { return attachedClients; }
+    int working() { return workingThreads; }
+    void requestStop() { stopRequested = 1; }
+    bool launchWindow(const std::filesystem::path& dir) { return spawnSelf(dir, false); }
 
     int attach(const std::filesystem::path& dir, bool start) {
         const std::string sock = socketPath(dir);
@@ -167,7 +178,7 @@ namespace CoreServer {
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
         // a second core exits quietly on the lock, so a start that races another is harmless
-        if (!spawnCore(dir)) {
+        if (!spawnSelf(dir, true)) {
             return -1;
         }
         for (int i = 0; i < 100 && fd < 0; ++i) { // up to 5 s: the core loads its state before it listens
@@ -242,6 +253,8 @@ namespace CoreServer {
             }
             // shortcut: a tick of 100 ms while idle; the agents' own wake-up could end the wait early
             poll(fds.data(), fds.size(), core.anyBusy() ? 20 : 100);
+            attachedClients = static_cast<int>(conns.size());
+            workingThreads = core.busyCount();
             if (fds[0].revents & POLLIN) {
                 while (const int fd = accept(listenFd, nullptr, nullptr)) {
                     if (fd < 0) {
