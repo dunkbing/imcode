@@ -258,8 +258,8 @@ void App::setup() {
     terminalHeight = data.terminalHeight;
     applyTheme(data.theme);
     project = data.projects.empty() ? -1 : 0;
-    if (const auto at = std::ranges::find(data.projects, data.filter); at != data.projects.end()) {
-        filterProject = static_cast<int>(at - data.projects.begin());
+    filterForMachine(data.machine, data.filter); // what the working machine was last filtered to
+    if (filterProject >= 0) {
         project = filterProject; // new threads go where the list is filtered
     }
     startScan();
@@ -552,10 +552,9 @@ void App::newThread(int projectIndex, std::string agentId) {
     const Store::Project p = data.projects[projectIndex];
     if (p.host != data.machine) { // the thread's machine becomes the working one, so it shows in the list
         data.machine = p.host;
-        if (filterProject >= 0 && filterProject < static_cast<int>(data.projects.size()) &&
-            data.projects[filterProject].host != p.host) {
-            filterProject = -1;
-            data.filter = {};
+        filterForMachine(p.host, data.filter);
+        if (filterProject >= 0 && data.projects[filterProject] != p) {
+            setFilter(-1, "switch", false); // the thread being opened is not in that project: its list shows all
         }
         save();
     }
@@ -765,10 +764,6 @@ void App::traceState() {
         trace::act("thread-switch", std::format("from={} to={} host={} agent={} via={}", seen.current, current,
                                                  to ? (to->host.empty() ? "local" : to->host) : "-", to ? to->agentId : "-", via()));
         seen.current = current;
-    }
-    if (filterProject != seen.filter) {
-        changed("project-filter", std::format("project={}", filterProject));
-        seen.filter = filterProject;
     }
     if (terminalOpen != seen.terminal) {
         changed("terminal", terminalOpen ? "opened" : "closed");

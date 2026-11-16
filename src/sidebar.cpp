@@ -427,14 +427,50 @@ int App::projectOn(const std::string& host) const {
     return at == data.projects.end() ? -1 : static_cast<int>(at - data.projects.begin());
 }
 
+void App::setFilter(int index, const char* via, bool remember) {
+    const bool on = index >= 0 && index < static_cast<int>(data.projects.size());
+    filterProject = on ? index : -1;
+    data.filter = on ? data.projects[index] : Store::Project{};
+    if (remember) {
+        data.filters[data.machine] = on ? data.projects[index].cwd : "";
+    }
+    trace::act("project-filter", std::format("machine={} project={} via={}", data.machine.empty() ? "local" : data.machine,
+                                              on ? std::filesystem::path(data.projects[index].cwd).filename().string() : "all", via));
+}
+
+void App::filterForMachine(const std::string& host, const Store::Project& carry) {
+    const auto find = [&](const std::string& cwd) {
+        for (int i = 0; i < static_cast<int>(data.projects.size()); ++i) {
+            if (data.projects[i].host == host && data.projects[i].cwd == cwd) {
+                return i;
+            }
+        }
+        return -1;
+    };
+    if (const auto kept = data.filters.find(host); kept != data.filters.end()) {
+        const int at = kept->second.empty() ? -1 : find(kept->second);
+        if (!kept->second.empty() && at < 0) {
+            data.filters.erase(kept); // the project is gone from that machine: back to all, quietly
+        }
+        setFilter(at, "restore", false);
+        return;
+    }
+    // nothing kept there yet: the project being filtered to, when the new machine has it (same name, or same path)
+    int at = carry.cwd.empty() ? -1 : find(carry.cwd);
+    const std::string name = std::filesystem::path(carry.cwd).filename().string();
+    for (int i = 0; at < 0 && !carry.cwd.empty() && i < static_cast<int>(data.projects.size()); ++i) {
+        if (data.projects[i].host == host && std::filesystem::path(data.projects[i].cwd).filename() == name) {
+            at = i;
+        }
+    }
+    setFilter(at, "switch", at >= 0);
+}
+
 void App::selectMachine(const std::string& host) {
     pickError.clear();
+    const Store::Project carry = data.filter; // the filter of the machine being left
     data.machine = host;
-    const bool filtered = filterProject >= 0 && filterProject < static_cast<int>(data.projects.size());
-    if (filtered && data.projects[filterProject].host != host) {
-        filterProject = -1; // that project is on another machine
-        data.filter = {};
-    }
+    filterForMachine(host, carry);
     project = filterProject >= 0 ? filterProject : projectOn(host); // -1: new threads ask for a folder there
     save();
     if (!host.empty() && !Ssh::connected(host) && !pickOp.isRunning()) {
@@ -548,8 +584,7 @@ void App::sidebarButtons() {
             return query.empty() || !found.empty();
         };
         if (matches("All projects") && row(-1, "All projects")) {
-            filterProject = -1;
-            data.filter = {};
+            setFilter(-1, "click");
             save();
             ImGui::CloseCurrentPopup();
         }
@@ -559,8 +594,7 @@ void App::sidebarButtons() {
             }
             const std::string name = std::filesystem::path(data.projects[i].cwd).filename().string();
             if (matches(name) && row(i, name)) {
-                filterProject = i;
-                data.filter = data.projects[i];
+                setFilter(i, "click");
                 save();
                 // new threads go there; a thread not yet started moves with it
                 if (current < 0 || data.threads[current]->title.empty()) {

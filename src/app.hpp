@@ -151,6 +151,10 @@ struct App : imshell::Delegate {
     void selectMachine(const std::string& host); // the working machine: "" = this computer
     std::vector<std::string> machineHosts() const; // the ones added, then those a project is on
     int projectOn(const std::string& host) const; // the first project there, or -1
+    // the sidebar lists one project (index) or all (-1); remembered for the working machine unless told not to
+    void setFilter(int index, const char* via, bool remember = true);
+    // the working machine is host now: its remembered filter, else the one carried over from the machine left
+    void filterForMachine(const std::string& host, const Store::Project& carry);
     int switchProjectTo = -1; // picked in the projects popup: applied after the frame's ui
     bool sidebarOpen = false; // narrow windows (phones): the thread list covers the thread
     ImFont* phoneFont = nullptr; // ios: the proportional faces of the thread list (null elsewhere)

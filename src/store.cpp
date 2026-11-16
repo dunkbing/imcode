@@ -25,6 +25,10 @@ namespace Store {
         out.agents = root.value("agents", std::vector<std::string>{});
         out.lastSession = root.value("last", "");
         out.filter = {root.value("filterHost", ""), root.value("filterCwd", "")};
+        out.filters = root.value("filters", std::map<std::string, std::string>{});
+        if (!out.filter.cwd.empty() && !out.filters.contains(out.filter.host)) {
+            out.filters[out.filter.host] = out.filter.cwd; // from before the filter was kept per machine
+        }
         out.theme = root.value("theme", out.theme);
         out.sidebarHidden = root.value("sidebarHidden", false);
         out.notifyAnswer = root.value("notifyAnswer", true);
@@ -96,6 +100,7 @@ namespace Store {
                                    {"last", data.lastSession},
                                    {"filterHost", data.filter.host},
                                    {"filterCwd", data.filter.cwd},
+                                   {"filters", data.filters},
                                    {"theme", data.theme},
                                    {"sidebarHidden", data.sidebarHidden},
                                    {"notifyAnswer", data.notifyAnswer},
