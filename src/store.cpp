@@ -97,9 +97,6 @@ namespace Store {
 
     std::vector<int> loadWindow(const std::filesystem::path& dir) {
         json root = readFile(dir / "settings.json");
-        if (!root.is_object()) {
-            root = readFile(dir / "threads.json"); // before the files were split
-        }
         auto rect = root.is_object() ? root.value("window", std::vector<int>{}) : std::vector<int>{};
         rect.resize(rect.size() == 4 ? 4 : 0);
         return rect;
@@ -108,13 +105,8 @@ namespace Store {
     Data load(const std::filesystem::path& dir) {
         trace::Span traced_("store.load", dir.filename().string(), 0);
         Data out;
-        const auto state = dir / "state.json", settings = dir / "settings.json";
-        if (std::filesystem::exists(state) || std::filesystem::exists(settings)) {
-            read(readFile(settings), out); // first: the state's threads are made last, from their own file
-            read(readFile(state), out);
-        } else {
-            read(readFile(dir / "threads.json"), out); // one file, as before
-        }
+        read(readFile(dir / "settings.json"), out); // first: the state's threads are made last, from their own file
+        read(readFile(dir / "state.json"), out);
         return out;
     }
 
@@ -151,14 +143,6 @@ namespace Store {
                                               {"options", options},
                                               {"projects", projects},
                                               {"threads", threads}});
-        // the one file it came from is kept once as a backup, not read again; its settings move first
-        const auto legacy = dir / "threads.json";
-        if (std::filesystem::exists(legacy, ec)) {
-            if (!std::filesystem::exists(dir / "settings.json", ec)) {
-                saveSettings(dir, data);
-            }
-            std::filesystem::rename(legacy, dir / "threads.json.bak", ec);
-        }
     }
 
     void saveSettings(const std::filesystem::path& dir, const Data& data) {

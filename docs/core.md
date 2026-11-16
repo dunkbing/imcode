@@ -172,7 +172,7 @@ Focus, scroll and draft text are not documents, they stay in each client.
 | earlier conversations found in the agent's history, offered once per machine | |
 | `state.json`, written by the core only | |
 
-Saved data is two files in the data folder. `state.json`, written by the core only: `agents`, `machines`, `projects`, `threads` (`title`, `session`, `pinned`, `archived`, `updated`, ...), `defaults`, `options`, `importAsked`. `settings.json`, written by the window of each device: `theme`, `window`, `layout` (panel sizes), `sidebarHidden`, `filter`/`filters`, `last` (the open thread), `machine`, `lastAgent`, the notify toggles, `keepRunning`, `onboarded`, since a phone and a desktop want different ones. A folder with only the older `threads.json` is read once, split by the first save, and the old file is kept as `threads.json.bak`.
+Saved data is two files in the data folder. `state.json`, written by the core only: `agents`, `machines`, `projects`, `threads` (`title`, `session`, `pinned`, `archived`, `updated`, ...), `defaults`, `options`, `importAsked`. `settings.json`, written by the window of each device: `theme`, `window`, `layout` (panel sizes), `sidebarHidden`, `filter`/`filters`, `last` (the open thread), `machine`, `lastAgent`, the notify toggles, `keepRunning`, `onboarded`, since a phone and a desktop want different ones.
 
 Every thread has exactly one owner, its core.
 A second screen sees the same transcript, and either can answer a prompt: the first answer wins, the other sees it resolved.

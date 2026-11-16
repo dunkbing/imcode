@@ -47,25 +47,27 @@ int main(int argc, char** argv) {
         std::printf("FAILED: send now, items=%zu\n", u.items.size());
         return 1;
     }
-    // the older single file is read, then split by the first save: the core's part and this device's
+    // the core's part and this device's go to their own files, and load puts them back together
     {
-        const auto old = std::filesystem::temp_directory_path() / "imcode-store-legacy-test";
-        std::filesystem::remove_all(old);
-        std::filesystem::create_directories(old);
-        std::ofstream(old / "threads.json") << R"({"onboarded":true,"theme":"light","window":[800,600,1,2],"agents":["codex"],"threads":[{"cwd":"/x","agent":"codex","title":"t"}]})";
-        Store::Data legacy = Store::load(old);
-        const bool read = legacy.onboarded && legacy.theme == "light" && legacy.window.size() == 4 && legacy.threads.size() == 1;
-        Store::saveState(old, legacy); // what the core does: the settings still move out of the old file
-        const bool split = std::filesystem::exists(old / "state.json") && std::filesystem::exists(old / "settings.json") &&
-                           !std::filesystem::exists(old / "threads.json") && std::filesystem::exists(old / "threads.json.bak");
-        const Store::Data again = Store::load(old);
+        const auto dir = std::filesystem::temp_directory_path() / "imcode-store-split-test";
+        std::filesystem::remove_all(dir);
+        Store::Data split;
+        split.onboarded = true;
+        split.theme = "light";
+        split.window = {800, 600, 1, 2};
+        split.agents = {"codex"};
+        split.threads.push_back(std::make_unique<Thread>("/x", "codex"));
+        split.threads.back()->title = "t";
+        Store::saveState(dir, split);
+        Store::saveSettings(dir, split);
+        const Store::Data again = Store::load(dir);
         const bool kept = again.onboarded && again.theme == "light" && again.threads.size() == 1 && again.agents == std::vector<std::string>{"codex"} &&
-                          Store::loadWindow(old).size() == 4;
-        std::ifstream state(old / "state.json");
+                          Store::loadWindow(dir).size() == 4;
+        std::ifstream state(dir / "state.json");
         const std::string stateText((std::istreambuf_iterator<char>(state)), {});
-        std::filesystem::remove_all(old);
-        if (!read || !split || !kept || stateText.find("theme") != std::string::npos) {
-            std::printf("FAILED: store split read=%d split=%d kept=%d\n", read, split, kept);
+        std::filesystem::remove_all(dir);
+        if (!kept || stateText.find("theme") != std::string::npos) {
+            std::printf("FAILED: store split kept=%d\n", kept);
             return 1;
         }
     }

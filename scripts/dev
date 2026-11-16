@@ -49,7 +49,7 @@ run() { # <name> <out.png> [more frames]: one scenario
     filters=$(printf '%s' "${FILTERS:-}" | sed "s#@DIR@#$work/scn/p#g")
     [ -n "$filters" ] || filters='{}'
     machines=${MACHINES:-${MACHINE:+\"$MACHINE\"}}
-    echo '{"onboarded":true,"options":'"$opts"',"agents":[],"machines":['"$machines"'],"machine":"'"${MACHINE:-}"'","projects":'"$projects"',"filters":'"$filters"',"lastAgent":"'"${LASTAGENT:-}"'","threads":['"${THREADS:-}"'],"last":""}' > "$work/data/threads.json"
+    echo '{"onboarded":true,"options":'"$opts"',"agents":[],"machines":['"$machines"'],"machine":"'"${MACHINE:-}"'","projects":'"$projects"',"filters":'"$filters"',"lastAgent":"'"${LASTAGENT:-}"'","threads":['"${THREADS:-}"'],"last":""}' > "$work/data/state.json"
     input=$(printf '%s' "${INPUT:-}" | sed "s#@DIR@#$work/scn/p#g")
     HOME=$work/home IMCODE_DATA_DIR=$work/data IMCODE_DEV_REMOTE_MS=${REMOTE_MS:-} IMCODE_AGENT_CMD=${AGENT:-$build/external/acp-cpp/acp-echo-agent} \
         IMCODE_WINDOW=${WINDOW:-1300x700} IMCODE_SHOT=$work/shot.ppm IMCODE_SHOT_FRAMES=${FRAMES:-40} \
@@ -61,7 +61,7 @@ run() { # <name> <out.png> [more frames]: one scenario
 ${EXPECT:-}
 EOF
     while IFS= read -r nope; do
-        [ -z "$nope" ] || ! cat "$work"/data/state.json "$work"/data/settings.json "$work"/data/threads.json 2>/dev/null | grep -qF -- "$nope" || { echo "FAIL $name: the saved data still has: $nope" >&2; return 1; }
+        [ -z "$nope" ] || ! cat "$work"/data/state.json "$work"/data/settings.json 2>/dev/null | grep -qF -- "$nope" || { echo "FAIL $name: the saved data still has: $nope" >&2; return 1; }
     done <<EOF
 ${ABSENT:-}
 EOF
