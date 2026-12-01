@@ -1,0 +1,11 @@
+# the pill at the bottom of the sidebar chooses what the tree shows: every machine (the default), or one. the pill and the tree always agree
+DEV="new"
+MACHINES='"box-a","box-b"'
+MACHINE='box-a'
+PROJECTS='[{"host":"","cwd":"/tmp"},{"host":"box-a","cwd":"/srv/api"},{"host":"box-b","cwd":"/srv/web"}]'
+THREADS='{"cwd":"/tmp","agent":"claude-code","host":"","title":"A local thread","session":"l1","updated":9},{"cwd":"/srv/api","agent":"claude-code","host":"box-a","title":"Fix the login bug","session":"r1","updated":8},{"cwd":"/srv/web","agent":"claude-code","host":"box-b","title":"Other machine thread","session":"r2","updated":7}'
+EXPANDED='"init","m:","p:\n/tmp","m:box-a","p:box-a\n/srv/api","m:box-b","p:box-b\n/srv/web"'
+INPUT="10 click 115 664;14 click 110 471;20 click 115 664;24 click 110 545"
+EXPECT='sidebar.filter  host=all
+sidebar.filter  host=box-a'
+FRAMES=60

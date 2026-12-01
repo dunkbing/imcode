@@ -6,6 +6,7 @@
 #include "imshell/resizable.hpp"
 
 #include "imshell/image.hpp"
+#include "imshell/native_menu.hpp"
 
 #include "acp_host/agents.hpp"
 #include "acp_host/process_runner.hpp"
@@ -320,16 +321,56 @@ namespace {
         return out.empty() ? std::nullopt : std::optional(out); // not a repository: nothing printed
     }
 
+    // a folder that is not a repository, on a host: one find over ssh instead of a listing per folder.
+    // shortcut: eight levels, no ignore rules beyond the usual build folders
+    std::optional<std::vector<std::string>> findFiles(const std::string& host, const std::string& cwd) {
+        Ssh::Error sshError;
+        const auto session = Ssh::session(host, "", sshError);
+        std::string quoted = "'";
+        for (const char c : cwd) {
+            quoted += c == '\'' ? std::string("'\\''") : std::string(1, c);
+        }
+        std::string error;
+        auto lines = session ? session->exec("cd " + quoted +
+                                                 "' && find . -maxdepth 8 \\( -name .git -o -name node_modules -o -name build -o "
+                                                 "-name dist -o -name target -o -name .venv -o -name __pycache__ \\) -prune -o "
+                                                 "-type f -print 2>/dev/null | head -n 20000",
+                                             nullptr, error)
+                             : nullptr;
+        if (!lines) {
+            return std::nullopt;
+        }
+        std::vector<std::string> out;
+        for (std::string line; lines->readLine(line);) {
+            out.push_back(line.starts_with("./") ? line.substr(2) : line);
+        }
+        return out;
+    }
+
     // every file under cwd: git's list when there is one, else a walk, nearest first
     // shortcut: the walk has no ignore rules and stops at 20000 files
     Files::Listing index(const std::string& host, const std::string& cwd, int epoch) {
         Files::Listing out;
         out.epoch = epoch;
+        const double began = trace::nowMs();
+        const auto done = [&](const char* via) {
+            trace::event("files.index", std::format("host={} via={} files={} ms={:.0f}", host.empty() ? "local" : host, via,
+                                                    out.entries.size(), trace::nowMs() - began));
+            return out;
+        };
         if (auto tracked = gitFiles(host, cwd)) {
             for (auto& path : *tracked) {
                 out.entries.push_back({std::move(path), false});
             }
-            return out;
+            return done("git");
+        }
+        if (!host.empty()) {
+            if (auto found = findFiles(host, cwd)) {
+                for (auto& path : *found) {
+                    out.entries.push_back({std::move(path), false});
+                }
+                return done("find");
+            }
         }
         std::deque<std::string> todo{""};
         // counted too: links can make a loop of folders with no file in it
@@ -349,7 +390,7 @@ namespace {
                 }
             }
         }
-        return out;
+        return done("walk");
     }
 
     // one row of the tree; true when clicked
@@ -386,30 +427,33 @@ namespace {
             }
             const std::string path = dir.empty() ? entry.name : dir + "/" + entry.name;
             if (!entry.dir) {
-                if (row(path, ICON_FA_FILE, entry.name, depth, path == f.doc.path)) {
+                if (row(path, icon::file(), entry.name, depth, path == f.doc.path)) {
                     opened = path;
                 }
                 if (ImGui::IsItemHovered()) {
                     f.hoverDir = dir;
                     f.hoverFolder = false;
                 }
-                if (ImGui::BeginPopupContextItem(("##menu" + path).c_str())) {
-                    if (ImGui::MenuItem(ICON_FA_CLOCK_ROTATE_LEFT "  History of this file")) {
-                        f.historyOf = path;
-                    }
+                const int picked = imshell::NativeContextMenu(("##menu" + path).c_str(), [&] {
+                    std::vector<imshell::NativeMenuItem> items{{.label = "History of this file", .id = 1, .icon = "clock.arrow.circlepath"}};
                     // a file on a host: a copy in ~/Downloads
-                    if (!f.host.empty() && ImGui::MenuItem(ICON_FA_DOWNLOAD "  Download", nullptr, false, !f.downloadOp.isRunning())) {
-                        f.downloading = "Downloading " + entry.name + "...";
-                        f.downloadOp.start([host = f.host, full = under(f.cwd, path), name = entry.name] {
-                            return download(host, full, name);
-                        });
+                    if (!f.host.empty()) {
+                        items.push_back({.label = "Download", .id = 2, .enabled = !f.downloadOp.isRunning(), .icon = "arrow.down.circle"});
                     }
-                    ImGui::EndPopup();
+                    return items;
+                });
+                if (picked == 1) {
+                    f.historyOf = path;
+                } else if (picked == 2) {
+                    f.downloading = "Downloading " + entry.name + "...";
+                    f.downloadOp.start([host = f.host, full = under(f.cwd, path), name = entry.name] {
+                        return download(host, full, name);
+                    });
                 }
                 continue;
             }
             const bool expanded = f.expanded.contains(path);
-            const bool folderRow = row(path, expanded ? ICON_FA_FOLDER_OPEN : ICON_FA_FOLDER, entry.name, depth, false);
+            const bool folderRow = row(path, expanded ? icon::folder_open() : icon::folder(), entry.name, depth, false);
             if (ImGui::IsItemHovered()) {
                 f.hoverDir = path;
                 f.hoverFolder = true;
@@ -457,7 +501,7 @@ namespace {
                 const std::string& path = *found[i];
                 const size_t slash = path.rfind('/');
                 const std::string folder = slash == std::string::npos ? "" : path.substr(0, slash);
-                if (row(path, ICON_FA_FILE, path.substr(slash + 1), 0, path == f.doc.path, folder.c_str())) {
+                if (row(path, icon::file(), path.substr(slash + 1), 0, path == f.doc.path, folder.c_str())) {
                     opened = path;
                 }
             }
@@ -621,7 +665,7 @@ bool App::filesPanel(Thread& t, bool beside) {
         if (f.doc.path.empty()) {
             // asked for and on its way: still the viewer, with its way back
             const float button = ImGui::GetFrameHeight();
-            if (imshell::IconButton(ICON_FA_ARROW_LEFT, imshell::ButtonVariant::Secondary, ImVec2(button, button))) {
+            if (imshell::IconButton(icon::arrow_left(), imshell::ButtonVariant::Secondary, ImVec2(button, button))) {
                 f.treeOver = true;
             }
             if (ImGui::IsItemHovered()) {
@@ -631,7 +675,7 @@ bool App::filesPanel(Thread& t, bool beside) {
         } else {
             // one row: the way back, then project > path/to/file, cut from the left so the file name stays
             const float button = ImGui::GetFrameHeight();
-            if (imshell::IconButton(ICON_FA_ARROW_LEFT, imshell::ButtonVariant::Secondary, ImVec2(button, button))) {
+            if (imshell::IconButton(icon::arrow_left(), imshell::ButtonVariant::Secondary, ImVec2(button, button))) {
                 f.treeOver = true;
             }
             if (ImGui::IsItemHovered()) {
@@ -643,12 +687,12 @@ bool App::filesPanel(Thread& t, bool beside) {
             const float room = ImGui::GetContentRegionAvail().x - button - ImGui::GetStyle().ItemSpacing.x; // the wrap toggle sits at the right
             const float gap = ImGui::GetStyle().ItemSpacing.x;
             const auto width = [](const std::string& s) { return ImGui::CalcTextSize(s.c_str()).x; };
-            const float whole = width(project) + gap + width(ICON_FA_CHEVRON_RIGHT) + gap + width(f.doc.path);
+            const float whole = width(project) + gap + width(icon::chevron_right()) + gap + width(f.doc.path);
             if (whole <= room) {
                 const size_t slash = f.doc.path.rfind('/');
                 ImGui::TextColored(colors.subtext0, "%s", project.c_str());
                 ImGui::SameLine();
-                ImGui::TextColored(colors.overlay0, ICON_FA_CHEVRON_RIGHT);
+                ImGui::TextColored(colors.overlay0, "%s", icon::chevron_right());
                 ImGui::SameLine();
                 ImGui::TextColored(colors.subtext0, "%s", f.doc.path.substr(0, slash + 1).c_str());
                 ImGui::SameLine(0, 0);
@@ -673,7 +717,7 @@ bool App::filesPanel(Thread& t, bool beside) {
             }
             if (f.doc.image.empty()) {
                 ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - button);
-                if (imshell::IconButton(ICON_FA_ALIGN_LEFT, f.wrap ? imshell::ButtonVariant::Primary : imshell::ButtonVariant::Secondary,
+                if (imshell::IconButton(icon::align_left(), f.wrap ? imshell::ButtonVariant::Primary : imshell::ButtonVariant::Secondary,
                                         ImVec2(button, button))) {
                     f.wrap = !f.wrap;
                 }
@@ -716,7 +760,7 @@ bool App::filesPanel(Thread& t, bool beside) {
         f.treeMax = ImVec2(f.treeMin.x + ImGui::GetWindowWidth(), f.treeMin.y + ImGui::GetWindowHeight());
         if constexpr (kFileSearch) {
             ImGui::SetNextItemWidth(-FLT_MIN);
-            ImGui::InputTextWithHint("##filter", ICON_FA_MAGNIFYING_GLASS "  Search files", f.filter, sizeof(f.filter));
+            ImGui::InputTextWithHint("##filter", icon::label(icon::magnifying_glass(), "  Search files").c_str(), f.filter, sizeof(f.filter));
             ImGui::Spacing();
         }
         ImGui::BeginChild("rows");
@@ -855,6 +899,24 @@ void App::watchPoll() {
         folderWatch.reset(); // does not wait for a host's reader
         watchKey = key;
         if (t) {
+            folderWatch = std::make_unique<FolderWatch>(t->host, t->cwd, [] { AcpHost::wake(); });
+        }
+    }
+    // a link that dropped and came back leaves the old reader on a dead channel: it is replaced even when it has not noticed
+    if (t && !t->host.empty()) {
+        const bool up = Ssh::connected(t->host);
+        if (up && !std::exchange(watchLinkUp, up) && folderWatch) {
+            trace::event("watch.restart", t->host + " " + t->cwd + " (link back)");
+            folderWatch = std::make_unique<FolderWatch>(t->host, t->cwd, [] { AcpHost::wake(); });
+        }
+        watchLinkUp = up;
+    }
+    // a host's watch ends with its ssh link (or when no helper could start): a new one, once the link is back, not more than every 10 s
+    if (folderWatch && t && !t->host.empty() && folderWatch->ended() && Ssh::connected(t->host)) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - watchRetriedAt >= std::chrono::seconds(10)) {
+            watchRetriedAt = now;
+            trace::event("watch.restart", t->host + " " + t->cwd);
             folderWatch = std::make_unique<FolderWatch>(t->host, t->cwd, [] { AcpHost::wake(); });
         }
     }

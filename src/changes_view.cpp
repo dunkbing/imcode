@@ -7,10 +7,15 @@
 #include "imshell/frames.hpp"
 #include "imshell/components.hpp"
 #include "imshell/resizable.hpp"
+#include "imshell/shortcut_key.hpp"
+#include "trace.hpp"
+#include "link.hpp"
 #include "colors.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <format>
 #include <utility>
 #ifdef _WIN32
@@ -40,6 +45,51 @@ namespace {
 #endif
     }
 } // namespace
+
+
+// a link from a chat or a terminal. on a machine, localhost there is not localhost here: the port is
+// forwarded over ssh and the link opened on the local end. a bare number is a port on that machine
+void App::openLink(const std::string& host, std::string url) {
+    if (url.starts_with("mailto:")) {
+        openUrl(url); // the mail app of this machine
+        return;
+    }
+    if (url.empty()) {
+        return;
+    }
+    if (std::ranges::all_of(url, [](unsigned char c) { return std::isdigit(c); })) {
+        url = "http://localhost:" + url;
+    } else if (url.find("://") == std::string::npos) {
+        url = "http://" + url;
+    }
+    const size_t schemeEnd = url.find("://") + 3;
+    const size_t pathAt = url.find_first_of("/?#", schemeEnd);
+    const std::string authority = url.substr(schemeEnd, pathAt == std::string::npos ? std::string::npos : pathAt - schemeEnd);
+    const size_t colon = authority.rfind(':');
+    const std::string name = authority.substr(0, colon);
+    const bool loopback = name == "localhost" || name == "127.0.0.1" || name == "0.0.0.0" || name == "[::1]";
+    if (!host.empty() && loopback) {
+        const bool https = url.starts_with("https");
+        const int port = colon == std::string::npos ? (https ? 443 : 80) : std::atoi(authority.c_str() + colon + 1);
+        Ssh::Error failed;
+        const auto session = Ssh::connected(host) ? Ssh::session(host, "", failed) : nullptr;
+        if (!session) {
+            ui::Toast(("Not connected to " + host + ", so " + url + " cannot be forwarded.").c_str(), ui::Tone::Danger, 6);
+            return;
+        }
+        std::string error;
+        const int local = port > 0 ? session->forward(port, error) : 0;
+        if (local == 0) {
+            ui::Toast(("Could not forward port " + std::to_string(port) + ": " + error).c_str(), ui::Tone::Danger, 6);
+            return;
+        }
+        url = url.substr(0, schemeEnd) + "localhost:" + std::to_string(local) +
+              (pathAt == std::string::npos ? "" : url.substr(pathAt));
+        ui::Toast(("Port " + std::to_string(port) + " on " + host + " is forwarded to localhost:" + std::to_string(local)).c_str(),
+                  ui::Tone::Info, 4);
+    }
+    openUrl(url);
+}
 
 void App::changesOpen(Thread& t, const std::string& from, const std::string& to) {
     changesOpenAt(t.host, t.cwd, from, to, "");
@@ -233,14 +283,14 @@ void App::changesDraw(Changes& c, bool docked) {
             ImGui::TextColored(colors.red, "-%d", removed);
         }
         ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - 2 * button - 6);
-        if (imshell::IconButton(ICON_FA_ROTATE, imshell::ButtonVariant::Secondary, ImVec2(button, button))) {
+        if (imshell::IconButton(icon::rotate(), imshell::ButtonVariant::Secondary, ImVec2(button, button))) {
             c.reload = true;
         }
         if (ImGui::IsItemHovered()) {
             tip("Check again");
         }
         ImGui::SameLine(0, 6);
-        close = imshell::IconButton(ICON_FA_XMARK, imshell::ButtonVariant::Secondary, ImVec2(button, button));
+        close = imshell::IconButton(icon::xmark(), imshell::ButtonVariant::Secondary, ImVec2(button, button));
         ImGui::Spacing();
     }
 
@@ -272,7 +322,7 @@ void App::changesDraw(Changes& c, bool docked) {
         const float width = ImGui::GetContentRegionAvail().x - 8;
         if (prOnly) {
             ImGui::BeginDisabled(busy);
-            if (imshell::Button(ICON_FA_CODE_PULL_REQUEST "  Open a pull request", imshell::ButtonVariant::Primary, ImVec2(width, 0))) {
+            if (imshell::Button(icon::label(icon::code_pull_request(), "  Open a pull request").c_str(), imshell::ButtonVariant::Primary, ImVec2(width, 0))) {
                 c.said.clear();
                 c.commitOp.start([host = c.host, cwd = c.cwd] {
                     Changes::Done done{.pull = true};
@@ -301,7 +351,7 @@ void App::changesDraw(Changes& c, bool docked) {
                 start(false);
             }
             ImGui::SameLine(0, 6);
-            if (imshell::Button(ICON_FA_ARROW_UP "  Commit & push", imshell::ButtonVariant::Primary, ImVec2(width - commitWidth - 6, 0))) {
+            if (imshell::Button(icon::label(icon::arrow_up(), "  Commit & push").c_str(), imshell::ButtonVariant::Primary, ImVec2(width - commitWidth - 6, 0))) {
                 start(true);
             }
             ImGui::EndDisabled();
@@ -328,7 +378,7 @@ void App::changesDraw(Changes& c, bool docked) {
     } else if (imshell::BeginResizable("changes", {.axis = docked ? imshell::Axis::Vertical : imshell::Axis::Horizontal,
                                                    .size = ImVec2(0, docked ? -(barH > 0 ? barH + ImGui::GetStyle().ItemSpacing.y : 0) : 0),
                                                    .line = ImGui::GetColorU32(colors.surface1),
-                                                   .lit = ImGui::GetColorU32(colors.blue)})) {
+                                                   .lit = ImGui::GetColorU32(colors.surface1)})) {
         // the files at the left; up and down move through them. in the folder's own view they are
         // two sections, the staged ones and the others, with a button to move each file between
         if (imshell::ResizablePanel({.size = docked ? &c.listHeight : &c.listWidth, .min = docked ? 80.0f : 160.0f, .fixed = true})) {
@@ -374,8 +424,8 @@ void App::changesDraw(Changes& c, bool docked) {
                 draw->AddRect(min, max, ImGui::GetColorU32(on ? colors.blue : colors.overlay0), 4);
                 if (on) {
                     ImGui::PushFont(nullptr, 10.0f);
-                    const ImVec2 size = ImGui::CalcTextSize(ICON_FA_CHECK);
-                    draw->AddText(ImVec2(min.x + (16 - size.x) / 2, min.y + (16 - size.y) / 2), ImGui::GetColorU32(colors.crust), ICON_FA_CHECK);
+                    const ImVec2 size = ImGui::CalcTextSize(icon::check());
+                    draw->AddText(ImVec2(min.x + (16 - size.x) / 2, min.y + (16 - size.y) / 2), ImGui::GetColorU32(colors.crust), icon::check());
                     ImGui::PopFont();
                 }
             };
@@ -439,7 +489,7 @@ void App::changesDraw(Changes& c, bool docked) {
                     }
                     ImGui::PushFont(nullptr, 10.0f);
                     draw->AddText(ImVec2(start.x + 8, mid - ImGui::GetTextLineHeight() / 2), ImGui::GetColorU32(colors.overlay1),
-                                  open ? ICON_FA_CHEVRON_DOWN : ICON_FA_CHEVRON_RIGHT);
+                                  open ? icon::chevron_down() : icon::chevron_right());
                     ImGui::PopFont();
                     draw->AddText(ImVec2(start.x + 26, mid - ImGui::GetTextLineHeight() / 2), ImGui::GetColorU32(colors.subtext0),
                                   sectionNames[row.section]);
@@ -491,8 +541,8 @@ void App::changesDraw(Changes& c, bool docked) {
                                 c.askWant = true;
                             }
                         }
-                        const ImVec2 size = ImGui::CalcTextSize(ICON_FA_ROTATE_LEFT);
-                        draw->AddText(ImVec2(lo.x + (26 - size.x) / 2, mid - size.y / 2), ImGui::GetColorU32(colors.text), ICON_FA_ROTATE_LEFT);
+                        const ImVec2 size = ImGui::CalcTextSize(icon::rotate_left());
+                        draw->AddText(ImVec2(lo.x + (26 - size.x) / 2, mid - size.y / 2), ImGui::GetColorU32(colors.text), icon::rotate_left());
                         right = lo.x - 4;
                     }
                 }
@@ -624,4 +674,32 @@ void App::changesDraw(Changes& c, bool docked) {
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
+}
+
+// a link clicked in a chat message (imshell's Markdown hands it here before it does anything). true: handled, nothing more
+// happens. only a click with the shortcut key (cmd, ctrl elsewhere) or a tap opens one, so a plain click keeps selecting text;
+// only web and mail links open, on this machine's browser even for a thread on a host. paths and other schemes never do
+bool App::followLink(const std::string& url) {
+    if (url.starts_with('#')) {
+        return false; // an anchor in the message: the default
+    }
+    const std::string scheme = linkScheme(url);
+    const bool touch = ImGui::GetIO().MouseSource == ImGuiMouseSource_TouchScreen;
+    if (!touch && !imshell::ShortcutKeyDown()) {
+        return true; // a plain click: selecting text
+    }
+    if (scheme.empty()) {
+        trace::event("link.blocked", "scheme=(none: a path or a name)");
+        return true; // a relative or file path an agent printed is not a web link
+    }
+    if (scheme == "http" || scheme == "https" || scheme == "mailto") {
+        trace::event("link.open", std::format("url={} scheme={} via={}", url.substr(0, 200), scheme,
+                                              touch ? "tap" : (ImGui::GetIO().ConfigMacOSXBehaviors ? "cmd-click" : "ctrl-click")));
+        openLink(markdownHost, url);
+        return true;
+    }
+    trace::event("link.blocked", std::format("scheme={} url={}", scheme, url.substr(0, 200)));
+    ImGui::SetClipboardText(url.c_str());
+    ui::Toast(("Blocked link: " + scheme + " (the address is copied)").c_str(), ui::Tone::Warning, 5);
+    return true;
 }

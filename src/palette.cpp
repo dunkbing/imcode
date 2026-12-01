@@ -216,16 +216,16 @@ void App::paletteDraw() {
                 targets.push_back(target);
             }
         };
-        offer({ICON_FA_FOLDER_PLUS, "Add project", "A folder here or on another machine"}, -1);
-        offer({ICON_FA_GEAR, "Settings", "Look, agents, machines, alerts"}, settingsRow);
+        offer({icon::folder_plus(), "Add project", "A folder here or on another machine"}, -1);
+        offer({icon::gear(), "Settings", "Look, agents, machines, alerts"}, settingsRow);
         if (current >= 0) {
-            offer({ICON_FA_TERMINAL, "Toggle terminal", "A shell in this thread's folder"}, terminalRow);
-            offer({ICON_FA_LIST, "Agent log", "Every line sent to and from the agent"}, logRow);
-            offer({ICON_FA_LINK, "Open link or forward port", "A URL, or a port on this thread's machine"}, linkRow);
+            offer({icon::terminal(), "Toggle terminal", "A shell in this thread's folder"}, terminalRow);
+            offer({icon::list(), "Agent log", "Every line sent to and from the agent"}, logRow);
+            offer({icon::link(), "Open link or forward port", "A URL, or a port on this thread's machine"}, linkRow);
         }
         for (int i = 0; i < static_cast<int>(data.projects.size()); ++i) {
             const auto& project = data.projects[i];
-            offer({ICON_FA_PEN_TO_SQUARE,
+            offer({icon::pen_to_square(),
                    "New thread in " + fs::path(project.cwd).filename().string(),
                    project.host.empty() ? project.cwd : project.host + ":" + project.cwd},
                   i);
@@ -233,15 +233,15 @@ void App::paletteDraw() {
         for (int i = 0; i < static_cast<int>(data.threads.size()); ++i) {
             const Thread& t = *data.threads[i];
             if (!t.title.empty()) {
-                offer({ICON_FA_ARROW_UP, cut(t.title, 60),
+                offer({icon::arrow_up(), cut(t.title, 60),
                        fs::path(t.projectDir()).filename().string()},
                       -2 - i);
             }
         }
     } else if (p.step == Palette::Step::Sources) {
         for (const Row& row :
-             {Row{ICON_FA_FOLDER_PLUS, "Local folder", "Browse a folder on this machine"},
-              Row{ICON_FA_SERVER, "Remote project", "A folder on another machine, over ssh"}}) {
+             {Row{icon::folder_plus(), "Local folder", "Browse a folder on this machine"},
+              Row{icon::server(), "Remote project", "A folder on another machine, over ssh"}}) {
             if (matches(row.title, p.query)) {
                 rows.push_back(row);
             }
@@ -268,7 +268,7 @@ void App::paletteDraw() {
                 if (there > 0) {
                     detail += (detail.empty() ? "" : "  ·  ") + std::to_string(there) + (there == 1 ? " project" : " projects");
                 }
-                rows.push_back({ICON_FA_SERVER, name, detail, live});
+                rows.push_back({icon::server(), name, detail, live});
             }
         }
     } else if (p.step == Palette::Step::Link) {
@@ -281,7 +281,7 @@ void App::paletteDraw() {
         const std::string tail = p.query.substr(p.query.rfind('/') == std::string::npos ? 0 : p.query.rfind('/') + 1);
         std::vector<std::pair<int, Row>> scored;
         for (const auto& name : p.dirs) {
-            Row row{ICON_FA_FOLDER, name, ""};
+            Row row{icon::folder(), name, ""};
             // hidden folders only when asked for by a leading dot
             if (name.starts_with(".") && !tail.starts_with(".")) {
                 continue;
@@ -292,7 +292,7 @@ void App::paletteDraw() {
         }
         std::ranges::stable_sort(scored, std::greater<>{}, &std::pair<int, Row>::first);
         if (!p.dir.empty() && p.dir != "/" && tail.empty()) {
-            rows.push_back({ICON_FA_TURN_UP, "..", ""});
+            rows.push_back({icon::turn_up(), "..", ""});
         }
         for (auto& [score, row] : scored) {
             rows.push_back(std::move(row));
@@ -304,7 +304,7 @@ void App::paletteDraw() {
     const bool browsing = p.step == Palette::Step::Browse;
     bool back = false;
     if (!p.direct) {
-        back = imshell::IconButton(ICON_FA_ARROW_LEFT);
+        back = imshell::IconButton(icon::arrow_left());
     }
     ImGui::SameLine();
     if (browsing) {

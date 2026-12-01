@@ -1,6 +1,7 @@
 #pragma once
 
 #include "IconsFontAwesome6.h"
+#include "icons.hpp"
 #include "platform.hpp"
 #include "acp_host/host.hpp"
 #include "acp_host/registry.hpp"

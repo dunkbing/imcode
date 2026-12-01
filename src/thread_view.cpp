@@ -12,6 +12,7 @@
 #include "imshell/clipboard.hpp"
 #include "paste.hpp"
 #include "imshell/image.hpp"
+#include "imshell/native_menu.hpp"
 #include "imshell/frames.hpp"
 #include "imshell/shortcut_key.hpp"
 #include <fstream>
@@ -93,7 +94,7 @@ namespace {
         ImGui::TextUnformatted(shown.c_str());
         if (chosen) {
             ImGui::SetCursorPos(ImVec2(at.x + width - 24, at.y + 4));
-            ImGui::TextColored(colors.blue, ICON_FA_CHECK);
+            ImGui::TextColored(colors.blue, "%s", icon::check());
         }
         // imgui wants an item after a cursor move; placed so it adds no second row gap
         ImGui::SetCursorPos(ImVec2(next.x, next.y - ImGui::GetStyle().ItemSpacing.y));
@@ -162,12 +163,12 @@ bool App::toolGroupRow(Thread& t, size_t from, size_t to, float width, bool show
     const bool clicked = ImGui::Selectable("##group", false, 0, ImVec2(width, ImGui::GetTextLineHeight() + 10));
     // the chevron in a slot of its own width: the open and shut ones differ, the text stays put
     const ImVec2 at = ImGui::GetItemRectMin();
-    const float slot = ImGui::CalcTextSize(ICON_FA_CHEVRON_RIGHT).x;
-    const float down = ImGui::CalcTextSize(ICON_FA_CHEVRON_DOWN).x;
+    const float slot = ImGui::CalcTextSize(icon::chevron_right()).x;
+    const float down = ImGui::CalcTextSize(icon::chevron_down()).x;
     const float y = at.y + (ImGui::GetItemRectSize().y - ImGui::GetTextLineHeight()) * 0.5f;
     const ImU32 tone = ImGui::GetColorU32(failed > 0 ? colors.peach : colors.overlay1);
     const float slotWidth = std::max(slot, down);
-    const char* chevron = shown ? ICON_FA_CHEVRON_DOWN : ICON_FA_CHEVRON_RIGHT;
+    const char* chevron = shown ? icon::chevron_down() : icon::chevron_right();
     ImDrawList* draw = ImGui::GetWindowDrawList();
     draw->AddText(ImVec2(at.x + 4 + (slotWidth - ImGui::CalcTextSize(chevron).x) * 0.5f, y), tone, chevron);
     draw->AddText(ImVec2(at.x + 4 + slotWidth + 10, y), tone, label.c_str());
@@ -193,7 +194,7 @@ bool App::diffBlock(const std::string& path, int added, int removed, const std::
                       ImGuiWindowFlags_HorizontalScrollbar);
     ImGui::PopStyleVar();
     // the file: click to read it in the viewer
-    const std::string label = std::string(ICON_FA_FILE "  ") + path;
+    const std::string label = std::string(icon::label(icon::file(), "  ").c_str()) + path;
     ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
     clicked = ImGui::Selectable(label.c_str(), false, 0, ImGui::CalcTextSize(label.c_str()));
     ImGui::PopStyleColor();
@@ -313,7 +314,7 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
         ImGui::Dummy(ImVec2(width, it.files.empty() ? Theme::Spacing::M : 2));
         // what went with it, under the bubble at the right
         for (const auto& file : it.files) {
-            const std::string label = std::string(ICON_FA_PAPERCLIP "  ") + file;
+            const std::string label = std::string(icon::label(icon::paperclip(), "  ").c_str()) + file;
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + width - ImGui::CalcTextSize(label.c_str()).x);
             ImGui::TextColored(colors.overlay1, "%s", label.c_str());
         }
@@ -386,7 +387,7 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
             ImGui::PushStyleColor(ImGuiCol_Text, colors.overlay1);
             ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
-            if (ImGui::SmallButton(ICON_FA_ARROW_UP_RIGHT_FROM_SQUARE)) {
+            if (ImGui::SmallButton(icon::arrow_up_right_from_square())) {
                 showFile(it.toolPath);
             }
             ImGui::PopStyleVar();
@@ -423,7 +424,7 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
             const bool done = entry.status == "completed";
             const bool doing = entry.status == "in_progress";
             ImGui::TextColored(done ? colors.green : doing ? colors.yellow : colors.overlay0, "%s",
-                               done ? ICON_FA_CIRCLE_CHECK : doing ? ICON_FA_CIRCLE_HALF_STROKE : ICON_FA_CIRCLE);
+                               done ? icon::circle_check() : doing ? icon::circle_half_stroke() : icon::circle());
             ImGui::SameLine(0, 10);
             ImGui::PushStyleColor(ImGuiCol_Text, done ? colors.subtext0 : colors.text);
             ImGui::TextWrapped("%s", entry.content.c_str());
@@ -527,7 +528,7 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
         break;
     case Item::Kind::TurnChanges: {
         // what the turn did to the folder: click for the files and their diffs
-        const std::string label = std::format("{}  {} {} changed", ICON_FA_CODE_COMPARE, it.filesChanged,
+        const std::string label = std::format("{}  {} {} changed", icon::code_compare(), it.filesChanged,
                                               it.filesChanged == 1 ? "file" : "files");
         const std::string counts = std::format("+{}  -{}", it.linesAdded, it.linesRemoved);
         const ImVec2 size(ImGui::CalcTextSize(label.c_str()).x + ImGui::CalcTextSize(counts.c_str()).x + 32,
@@ -567,7 +568,7 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
             ImGui::OpenPopup("message");
         }
         if (ImGui::BeginPopup("message")) {
-            if (ImGui::MenuItem(ICON_FA_COPY "  Copy")) {
+            if (ImGui::MenuItem(icon::label(icon::copy(), "  Copy").c_str())) {
                 const std::string copied = it.kind != Item::Kind::Tool ? it.text
                                            : it.toolOutput.empty()     ? it.toolTitle
                                                                        : it.toolTitle + "\n\n" + it.toolOutput;
@@ -700,39 +701,41 @@ void App::composer(Thread& t, float width) {
         },
         &picker);
     ImGui::PopStyleVar();
-    // right-click: stock imgui has no menu on a text field. the selection is the one the callback saw last frame
-    if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) && ImGui::IsItemHovered()) {
-        ImGui::OpenPopup("inputMenu");
-    }
-    if (ImGui::BeginPopup("inputMenu")) {
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(Theme::Spacing::M, Theme::Spacing::M));
+    // right-click: stock imgui has no menu on a text field, so the os draws one. the selection is the one the callback saw last frame
+    const int chosen = imshell::NativeContextMenu("##inputMenu", [&] {
+        const int len = static_cast<int>(std::strlen(input));
+        const int from = std::clamp(std::min(picker.selA, picker.selB), 0, len), to = std::clamp(std::max(picker.selA, picker.selB), 0, len);
+        const char* clip = ImGui::GetClipboardText();
+        return std::vector<imshell::NativeMenuItem>{
+            {.label = "Cut", .id = 1, .enabled = to > from},
+            {.label = "Copy", .id = 2, .enabled = to > from},
+            {.label = "Paste", .id = 3, .enabled = clip && *clip},
+            imshell::NativeMenuItem::Separator(),
+            {.label = "Select all", .id = 4, .enabled = len > 0},
+        };
+    });
+    if (chosen >= 0) {
         const std::string whole = input;
         const int len = static_cast<int>(whole.size());
         const int from = std::clamp(std::min(picker.selA, picker.selB), 0, len), to = std::clamp(std::max(picker.selA, picker.selB), 0, len);
-        const char* clip = ImGui::GetClipboardText();
-        const bool hasSelection = to > from;
         auto put = [&](const std::string& text, int caret) {
             picker.replace = text.substr(0, sizeof(input) - 1);
             picker.setCaret = std::array<int, 3>{caret, caret, caret};
             focusInput = true;
         };
-        if (ImGui::MenuItem("Cut", nullptr, false, hasSelection)) {
+        if (chosen == 1) {
             ImGui::SetClipboardText(whole.substr(from, to - from).c_str());
             put(whole.substr(0, from) + whole.substr(to), from);
-        }
-        if (ImGui::MenuItem("Copy", nullptr, false, hasSelection)) {
+        } else if (chosen == 2) {
             ImGui::SetClipboardText(whole.substr(from, to - from).c_str());
-        }
-        if (ImGui::MenuItem("Paste", nullptr, false, clip && *clip)) {
-            const std::string pasted = clip;
+        } else if (chosen == 3) {
+            const char* clip = ImGui::GetClipboardText();
+            const std::string pasted = clip ? clip : "";
             put(whole.substr(0, from) + pasted + whole.substr(to), from + static_cast<int>(pasted.size()));
-        }
-        if (ImGui::MenuItem("Select all", nullptr, false, len > 0)) {
+        } else if (chosen == 4) {
             picker.setCaret = std::array<int, 3>{len, 0, len};
             focusInput = true;
         }
-        ImGui::PopStyleVar();
-        ImGui::EndPopup();
     }
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 2); // what the field took above itself
     // to find why enter does nothing: every press while the field is active, and what it did
@@ -754,7 +757,7 @@ void App::composer(Thread& t, float width) {
         const ImVec2 at = ImGui::GetItemRectMin();
         ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + ImGui::GetStyle().FramePadding.x, at.y + ImGui::GetStyle().FramePadding.y),
                                             ImGui::GetColorU32(colors.yellow),
-                                            ICON_FA_TOWER_BROADCAST "  Live from another client (a terminal): read only until it goes quiet");
+                                            icon::label(icon::tower_broadcast(), "  Live from another client (a terminal): read only until it goes quiet").c_str());
     }
     ImGui::PopStyleColor(3);
     // up/down in an empty input (or one still showing a recalled prompt): the prompts sent
@@ -1048,8 +1051,8 @@ void App::composer(Thread& t, float width) {
     ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
     // the glyph (not its square) lines up with the text above
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() - (button - ImGui::CalcTextSize(ICON_FA_PAPERCLIP).x) * 0.5f);
-    if (ImGui::Button(ICON_FA_PAPERCLIP, ImVec2(button, button))) {
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() - (button - ImGui::CalcTextSize(icon::paperclip()).x) * 0.5f);
+    if (ImGui::Button(icon::paperclip(), ImVec2(button, button))) {
         imshell::OpenDialog({.multiple = true}, [this](const std::vector<std::string>& paths) {
             trace::act("attach-file", std::format("files={} via=paperclip", paths.size()));
             attachments.insert(attachments.end(), paths.begin(), paths.end());
@@ -1105,10 +1108,10 @@ void App::composer(Thread& t, float width) {
     std::string modeLabel = mode ? currentName(mode) : "";
     const bool risky = mode && (riskyMode(modeLabel) || riskyMode(mode->currentValue.get<std::string>()));
     if (!modeLabel.empty()) {
-        const std::string icon = risky ? ICON_FA_TRIANGLE_EXCLAMATION : ICON_FA_SHIELD_HALVED;
+        const std::string glyph = risky ? icon::triangle_exclamation() : icon::shield_halved();
         // where there is no room for its name (a narrow window, the context meter): the icon only
         const float free = ImGui::GetWindowContentRegionMax().x - ImGui::GetCursorPosX() - labelWidth - button - 40;
-        modeLabel = ImGui::CalcTextSize((icon + "  " + modeLabel).c_str()).x + 8 > free ? icon : icon + "  " + modeLabel;
+        modeLabel = ImGui::CalcTextSize((glyph + "  " + modeLabel).c_str()).x + 8 > free ? glyph : glyph + "  " + modeLabel;
     }
     const float modeWidth = modeLabel.empty() ? 0 : ImGui::CalcTextSize(modeLabel.c_str()).x + 8 +
                                                         ImGui::GetStyle().ItemSpacing.x;
@@ -1206,7 +1209,7 @@ void App::composer(Thread& t, float width) {
         // models of this thread's agent (which is fixed once it starts: new threads pick theirs in the title bar); its other settings
         ImGui::BeginChild("models", ImVec2(ImGui::GetContentRegionAvail().x * 0.6f, 300));
         ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##filter", ICON_FA_MAGNIFYING_GLASS "  Search models", filter,
+        ImGui::InputTextWithHint("##filter", icon::label(icon::magnifying_glass(), "  Search models").c_str(), filter,
                                  sizeof(filter));
         if (model) {
             choices(t, *model, filter);
@@ -1245,7 +1248,7 @@ void App::composer(Thread& t, float width) {
                           ImGui::GetColorU32(ImGui::IsItemHovered() && ready
                                                  ? ImVec4(fill.x, fill.y, fill.z, 0.85f)
                                                  : fill));
-    const char* glyph = t.busy() ? ICON_FA_STOP : ICON_FA_ARROW_UP;
+    const char* glyph = t.busy() ? icon::stop() : icon::arrow_up();
     const ImVec2 size = ImGui::CalcTextSize(glyph);
     draw->AddText(ImVec2(centre.x - size.x * 0.5f, centre.y - size.y * 0.5f),
                   ImGui::GetColorU32(ready ? colors.crust : colors.overlay1), glyph);
@@ -1459,7 +1462,7 @@ void App::attachedRows(float left) {
             draw->AddImageRounded(thumb.tex, lo, hi, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, Round::Row);
         } else {
             draw->AddText(ImVec2(lo.x + 10, lo.y + (height - ImGui::GetTextLineHeight()) / 2), ImGui::GetColorU32(colors.overlay1),
-                          ICON_FA_PAPERCLIP);
+                          icon::paperclip());
             draw->PushClipRect(lo, ImVec2(hi.x - 22, hi.y), true);
             draw->AddText(ImVec2(lo.x + 30, lo.y + (height - ImGui::GetTextLineHeight()) / 2), ImGui::GetColorU32(nameColor),
                           name.c_str());
@@ -1472,8 +1475,8 @@ void App::attachedRows(float left) {
             drop = static_cast<int>(i);
         }
         draw->AddCircleFilled(corner, 9, ImGui::GetColorU32(ImGui::IsItemHovered() ? colors.surface2 : colors.crust));
-        const ImVec2 cross = ImGui::CalcTextSize(ICON_FA_XMARK);
-        draw->AddText(ImVec2(corner.x - cross.x / 2, corner.y - cross.y / 2), ImGui::GetColorU32(colors.text), ICON_FA_XMARK);
+        const ImVec2 cross = ImGui::CalcTextSize(icon::xmark());
+        draw->AddText(ImVec2(corner.x - cross.x / 2, corner.y - cross.y / 2), ImGui::GetColorU32(colors.text), icon::xmark());
         ImGui::PopID();
         x += width + 8;
     }
@@ -1521,8 +1524,8 @@ void App::statusLine(Thread& t, float left) {
         const size_t cut = where.rfind('/', where.rfind('/') - 1);
         where = ".../" + where.substr(cut + 1);
     }
-    if (ImGui::Button((std::string(t.host.empty() ? ICON_FA_FOLDER : ICON_FA_SERVER) + "  " +
-                       (t.host.empty() ? "" : t.host + ":") + where + "  " ICON_FA_CHEVRON_DOWN "##where")
+    if (ImGui::Button((std::string(t.host.empty() ? icon::folder() : icon::server()) + "  " +
+                       (t.host.empty() ? "" : t.host + ":") + where + "  " + icon::chevron_down() + "##where")
                           .c_str())) {
         ImGui::OpenPopup("projects");
     }
@@ -1543,7 +1546,7 @@ void App::statusLine(Thread& t, float left) {
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, Round::Row);
         ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
-        if (ImGui::Button(std::format(ICON_FA_CODE_BRANCH "  {}##history", git.branch).c_str())) {
+        if (ImGui::Button(std::format("{}  {}##history", icon::code_branch(), git.branch).c_str())) {
             graphOpen(t);
         }
         ImGui::PopStyleColor();
@@ -1569,9 +1572,9 @@ void App::statusLine(Thread& t, float left) {
         // before the first message: work in this checkout, or in a worktree of its own
         if (t.items.empty() && t.root.empty()) {
             // on the same line when there is room for it, else under the folder
-            const char* label = t.wantWorktree ? ICON_FA_CODE_FORK "  New worktree" : ICON_FA_CODE_FORK "  Current checkout";
+            const std::string label = icon::label(icon::code_fork(), t.wantWorktree ? "  New worktree" : "  Current checkout");
             const float room = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x - ImGui::GetItemRectMax().x;
-            if (room > ImGui::CalcTextSize(label).x + 40) {
+            if (room > ImGui::CalcTextSize(label.c_str()).x + 40) {
                 ImGui::SameLine(0, 16);
             } else {
                 ImGui::SetCursorPosX(left);
@@ -1580,7 +1583,7 @@ void App::statusLine(Thread& t, float left) {
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, colors.surface0);
             ImGui::PushStyleColor(ImGuiCol_Text, t.wantWorktree ? colors.blue : colors.subtext0);
             ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
-            if (ImGui::Button(label)) {
+            if (ImGui::Button(label.c_str())) {
                 t.setWorktree(!t.wantWorktree);
             }
             ImGui::PopStyleVar();
@@ -1593,7 +1596,7 @@ void App::statusLine(Thread& t, float left) {
         } else if (!t.root.empty()) {
             ImGui::SameLine(0, 16);
             ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(colors.overlay1, ICON_FA_CODE_FORK "  worktree");
+            ImGui::TextColored(colors.overlay1, "%s", icon::label(icon::code_fork(), "  worktree").c_str());
         }
     }
 }
@@ -1739,7 +1742,7 @@ void App::threadBody(Thread& t) {
             ImGui::SetKeyboardFocusHere();
         }
         ImGui::SetNextItemWidth(std::min(320.0f, width - 140));
-        const bool typed = ImGui::InputTextWithHint("##find", ICON_FA_MAGNIFYING_GLASS "  Find in thread", find.query,
+        const bool typed = ImGui::InputTextWithHint("##find", icon::label(icon::magnifying_glass(), "  Find in thread").c_str(), find.query,
                                                     sizeof(find.query));
         const bool active = ImGui::IsItemActive() || ImGui::IsItemFocused();
         const int count = static_cast<int>(find.hits.size());
@@ -1762,7 +1765,7 @@ void App::threadBody(Thread& t) {
             ImGui::TextColored(colors.overlay1, "%d of %d", std::min(find.at, count - 1) + 1, count);
         }
         ImGui::SameLine();
-        if (ImGui::SmallButton(ICON_FA_XMARK "##find-close") || (active && ImGui::IsKeyPressed(ImGuiKey_Escape))) {
+        if (ImGui::SmallButton(icon::label(icon::xmark(), "##find-close").c_str()) || (active && ImGui::IsKeyPressed(ImGuiKey_Escape))) {
             find.open = false;
             find.query[0] = 0;
             find.hits.clear();
@@ -2046,7 +2049,7 @@ void App::threadBody(Thread& t) {
         ImGui::BeginChild("to-newest", ImVec2(size, size), 0, ImGuiWindowFlags_NoScrollbar);
         ImGui::PushStyleColor(ImGuiCol_Button, colors.surface1);
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, size * 0.5f);
-        if (ImGui::Button(ICON_FA_ARROW_DOWN, ImVec2(size, size))) {
+        if (ImGui::Button(icon::arrow_down(), ImVec2(size, size))) {
             shownRevision = -3;
         }
         ImGui::PopStyleVar();
@@ -2066,14 +2069,14 @@ void App::threadBody(Thread& t) {
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0)); // a quiet x, lit on hover
         ImGui::PushStyleColor(ImGuiCol_Text, colors.overlay1);
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
-        if (ImGui::SmallButton(ICON_FA_XMARK)) {
+        if (ImGui::SmallButton(icon::xmark())) {
             drop = static_cast<int>(i);
         }
         if (ImGui::IsItemHovered()) {
             tip("Remove from the queue");
         }
         ImGui::SameLine(0, 2);
-        if (ImGui::SmallButton(ICON_FA_ARROW_UP)) {
+        if (ImGui::SmallButton(icon::arrow_up())) {
             now = static_cast<int>(i);
         }
         if (ImGui::IsItemHovered()) {

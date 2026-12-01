@@ -164,7 +164,7 @@ void App::graphDraw() {
         more(); // look through the whole history, a page at a time
     }
     ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - 2 * button - 6);
-    if (imshell::IconButton(ICON_FA_ROTATE, imshell::ButtonVariant::Secondary, ImVec2(button, button))) {
+    if (imshell::IconButton(icon::rotate(), imshell::ButtonVariant::Secondary, ImVec2(button, button))) {
         g.commits.clear();
         g.rows.clear();
         g.done = false;
@@ -174,7 +174,7 @@ void App::graphDraw() {
         tip("Read again");
     }
     ImGui::SameLine(0, 6);
-    bool close = imshell::IconButton(ICON_FA_XMARK, imshell::ButtonVariant::Secondary, ImVec2(button, button));
+    bool close = imshell::IconButton(icon::xmark(), imshell::ButtonVariant::Secondary, ImVec2(button, button));
     ImGui::Spacing();
 
     bool open = false;
