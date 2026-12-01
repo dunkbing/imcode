@@ -1,24 +1,25 @@
 #include "core_server.hpp"
+#include "core_sock.hpp" // before windows.h
 #ifdef __APPLE__
 #include <TargetConditionals.h>
 #endif
-#if defined(__APPLE__) && !TARGET_OS_IPHONE
+#if defined(__APPLE__) && !TARGET_OS_IPHONE && !defined(IMCODE_STANDALONE_CORE)
 #include "core_dock.hpp"
 #endif
 #include <format>
 #include <cstdio>
 
-#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+#if defined(__APPLE__) && TARGET_OS_IPHONE
 namespace CoreServer {
     int run(const std::filesystem::path&) {
-        std::fprintf(stderr, "imcode: the core runs on macOS and Linux only\n");
+        std::fprintf(stderr, "imcode: the core runs on desktop systems only\n");
         return 2;
     }
     int clients() { return 0; }
     int working() { return 0; }
     void requestStop() {}
     bool launchWindow(const std::filesystem::path&) { return false; }
-    int attach(const std::filesystem::path&, bool) {
+    std::intptr_t attach(const std::filesystem::path&, bool) {
         return -1;
     }
     int stop(const std::filesystem::path&) {
@@ -34,27 +35,29 @@ namespace CoreServer {
 #include "core.hpp"
 #include "history.hpp"
 #include "trace.hpp"
+#include <atomic>
 #include <cerrno>
 #include <chrono>
-#include <atomic>
 #include <csignal>
 #include <cstring>
-#include <fcntl.h>
 #include <fstream>
 #include <functional>
 #include <random>
-#include <sys/file.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/un.h>
-#include <unistd.h>
-#include <poll.h>
+#include <thread>
+#include <vector>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <fcntl.h>
 #include <spawn.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
 extern char** environ;
-#include <vector>
+#endif
 
 namespace CoreServer {
     namespace {
@@ -64,34 +67,20 @@ namespace CoreServer {
         // the socket beside the lock; past the length a socket path may have, a short one in a folder only this user enters
         std::string socketPath(const std::filesystem::path& dir) {
             std::string path = (dir / "core.sock").string();
-            if (path.size() < sizeof(sockaddr_un::sun_path) - 1) {
+            if (path.size() < sock::kPathMax - 1) {
                 return path;
             }
+#ifdef _WIN32
+            return (std::filesystem::temp_directory_path() / ("imcode-" + std::to_string(std::hash<std::string>{}(dir.string())) + ".sock")).string();
+#else
             const std::string base = "/tmp/imcode-" + std::to_string(getuid());
             mkdir(base.c_str(), 0700);
             return base + "/" + std::to_string(std::hash<std::string>{}(dir.string())) + ".sock";
-        }
-
-        int dial(const std::string& path) {
-            const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-            sockaddr_un addr{};
-            addr.sun_family = AF_UNIX;
-            std::strncpy(addr.sun_path, path.c_str(), sizeof(addr.sun_path) - 1);
-            if (fd < 0 || ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
-                if (fd >= 0) {
-                    close(fd);
-                }
-                return -1;
-            }
-            return fd;
-        }
-
-        void setNonBlocking(int fd) {
-            fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+#endif
         }
 
         struct Conn {
-            int fd;
+            sock::Handle fd;
             Core::ClientId id;
             std::string in, out;
         };
@@ -99,10 +88,10 @@ namespace CoreServer {
         // true: the connection is still good
         bool flush(Conn& c) {
             while (!c.out.empty()) {
-                const ssize_t n = write(c.fd, c.out.data(), c.out.size());
+                const long n = sock::sendSome(c.fd, c.out.data(), c.out.size());
                 if (n > 0) {
                     c.out.erase(0, static_cast<size_t>(n));
-                } else if (n < 0 && (errno == EAGAIN || errno == EINTR)) {
+                } else if (n < 0 && sock::wouldBlock()) {
                     break;
                 } else {
                     return false;
@@ -117,11 +106,71 @@ namespace CoreServer {
             std::snprintf(buf, sizeof buf, "%08x%08x", rd(), rd());
             return buf;
         }
-    } // namespace
 
-    namespace {
+        // one core per data folder: held as long as the process lives, the OS drops it on a crash. the file also
+        // holds where the core listens, so it stays readable by others while locked
+        class FolderLock {
+        public:
+            FolderLock() = default;
+            FolderLock(const FolderLock&) = delete;
+            FolderLock& operator=(const FolderLock&) = delete;
+            ~FolderLock() { // the lock goes with the file: a later core in this process can take it
+#ifdef _WIN32
+                if (handle_ != INVALID_HANDLE_VALUE) {
+                    CloseHandle(handle_);
+                }
+#else
+                if (fd_ >= 0) {
+                    ::close(fd_);
+                }
+#endif
+            }
+            bool acquire(const std::filesystem::path& file) {
+#ifdef _WIN32
+                handle_ = CreateFileW(file.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (handle_ == INVALID_HANDLE_VALUE) {
+                    return false;
+                }
+                OVERLAPPED at{}; // one byte far past the text: a locked range cannot be read by anyone else
+                at.Offset = 0x7FFFFFF0;
+                return LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &at) != 0;
+#else
+                fd_ = open(file.c_str(), O_RDWR | O_CREAT, 0600);
+                return fd_ >= 0 && flock(fd_, LOCK_EX | LOCK_NB) == 0;
+#endif
+            }
+            void write(const std::string& text) {
+#ifdef _WIN32
+                SetFilePointer(handle_, 0, nullptr, FILE_BEGIN);
+                SetEndOfFile(handle_);
+                DWORD done = 0;
+                WriteFile(handle_, text.data(), static_cast<DWORD>(text.size()), &done, nullptr);
+#else
+                if (ftruncate(fd_, 0) == 0) {
+                    const ssize_t written = ::write(fd_, text.data(), text.size());
+                    (void)written;
+                }
+#endif
+            }
+
+        private:
+#ifdef _WIN32
+            HANDLE handle_ = INVALID_HANDLE_VALUE;
+#else
+            int fd_ = -1;
+#endif
+        };
+
         std::string selfPath() {
-#ifdef __APPLE__
+#if defined(_WIN32)
+            wchar_t buf[32768];
+            const DWORD n = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
+            if (!n) {
+                return std::string();
+            }
+            const std::u8string u8 = std::filesystem::path(std::wstring(buf, n)).u8string();
+            return std::string(u8.begin(), u8.end());
+#elif defined(__APPLE__)
             char buf[4096];
             uint32_t size = sizeof buf;
             return _NSGetExecutablePath(buf, &size) == 0 ? std::string(buf) : std::string();
@@ -133,7 +182,7 @@ namespace CoreServer {
 
         // this program as a core, detached: its own session, no terminal, its log in the data folder
         bool spawnSelf(const std::filesystem::path& dir, bool asCore) {
-#if defined(__APPLE__) && !TARGET_OS_IPHONE
+#if defined(__APPLE__) && !TARGET_OS_IPHONE && !defined(IMCODE_STANDALONE_CORE)
             if (CoreDock::launchBundled(dir, asCore)) { // inside the .app: LaunchServices gives the core the app's icon and name
                 return true;
             }
@@ -142,6 +191,45 @@ namespace CoreServer {
             if (exe.empty()) {
                 return false;
             }
+#ifdef _WIN32
+            // no console, its own process group, outside the job of whoever started it (a shell or a service
+            // that ends takes its job's processes with it), stdout and stderr to the log: the only handle it inherits
+            SECURITY_ATTRIBUTES inherit{sizeof inherit, nullptr, TRUE};
+            const HANDLE log = CreateFileW((dir / "core.log").c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            const HANDLE nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, 0, nullptr);
+            if (log == INVALID_HANDLE_VALUE || nul == INVALID_HANDLE_VALUE) {
+                return false;
+            }
+            SetEnvironmentVariableW(L"IMCODE_DATA_DIR", dir.c_str()); // the child copies this process's environment
+            STARTUPINFOEXW startup{};
+            startup.StartupInfo.cb = sizeof startup;
+            startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            startup.StartupInfo.hStdInput = nul;
+            startup.StartupInfo.hStdOutput = log;
+            startup.StartupInfo.hStdError = log;
+            HANDLE only[] = {nul, log};
+            SIZE_T listSize = 0;
+            InitializeProcThreadAttributeList(nullptr, 1, 0, &listSize);
+            std::vector<char> list(listSize);
+            startup.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(list.data());
+            InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &listSize);
+            UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, only, sizeof only, nullptr, nullptr);
+            std::wstring command = L"\"" + std::filesystem::path(reinterpret_cast<const char8_t*>(exe.c_str())).wstring() + L"\"" + (asCore ? L" --core" : L"");
+            PROCESS_INFORMATION child{};
+            const DWORD base = EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT;
+            BOOL ok = CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, base | CREATE_BREAKAWAY_FROM_JOB, nullptr, nullptr, &startup.StartupInfo, &child);
+            if (!ok && GetLastError() == ERROR_ACCESS_DENIED) { // the job does not allow leaving it: inside it, then
+                ok = CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, base, nullptr, nullptr, &startup.StartupInfo, &child);
+            }
+            DeleteProcThreadAttributeList(startup.lpAttributeList);
+            CloseHandle(log);
+            CloseHandle(nul);
+            if (ok) {
+                CloseHandle(child.hThread);
+                CloseHandle(child.hProcess);
+            }
+            return ok != 0;
+#else
             std::vector<std::string> env;
             for (char** e = environ; *e; ++e) {
                 if (std::strncmp(*e, "IMCODE_DATA_DIR=", 16) != 0) {
@@ -169,6 +257,7 @@ namespace CoreServer {
             posix_spawn_file_actions_destroy(&files);
             posix_spawnattr_destroy(&attr);
             return rc == 0;
+#endif
         }
     } // namespace
 
@@ -177,21 +266,21 @@ namespace CoreServer {
     void requestStop() { stopRequested = 1; }
     bool launchWindow(const std::filesystem::path& dir) { return spawnSelf(dir, false); }
 
-    int attach(const std::filesystem::path& dir, bool start) {
-        const std::string sock = socketPath(dir);
-        int fd = dial(sock);
-        if (fd >= 0 || !start) {
+    std::intptr_t attach(const std::filesystem::path& dir, bool start) {
+        const std::string path = socketPath(dir);
+        sock::Handle fd = sock::dial(path);
+        if (fd != sock::kBad || !start) {
             return fd;
         }
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
         // a second core exits quietly on the lock, so a start that races another is harmless
         if (!spawnSelf(dir, true)) {
-            return -1;
+            return sock::kBad;
         }
-        for (int i = 0; i < 100 && fd < 0; ++i) { // up to 5 s: the core loads its state before it listens
-            usleep(50 * 1000);
-            fd = dial(sock);
+        for (int i = 0; i < 100 && fd == sock::kBad; ++i) { // up to 5 s: the core loads its state before it listens
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            fd = sock::dial(path);
         }
         return fd;
     }
@@ -199,16 +288,15 @@ namespace CoreServer {
     int run(const std::filesystem::path& dir) {
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
-        // one core per data folder: the lock lives as long as the process, the OS drops it on a crash
-        const int lockFd = open((dir / "core.lock").c_str(), O_RDWR | O_CREAT, 0600);
-        if (lockFd < 0 || flock(lockFd, LOCK_EX | LOCK_NB) != 0) {
-            std::fprintf(stderr, "imcode: a core already runs for %s\n", dir.c_str());
+        FolderLock lock;
+        if (!lock.acquire(dir / "core.lock")) {
+            std::fprintf(stderr, "imcode: a core already runs for %s\n", dir.string().c_str());
             return 0; // quietly: stopping a core never makes something start another
         }
-        const std::string sock = socketPath(dir);
-        if (const int live = dial(sock); live >= 0) { // answers although the lock was free: not ours to replace
-            close(live);
-            std::fprintf(stderr, "imcode: something already listens at %s\n", sock.c_str());
+        const std::string path = socketPath(dir);
+        if (const sock::Handle live = sock::dial(path); live != sock::kBad) { // answers although the lock was free: not ours to replace
+            sock::closeHandle(live);
+            std::fprintf(stderr, "imcode: something already listens at %s\n", path.c_str());
             return 1;
         }
 
@@ -219,32 +307,28 @@ namespace CoreServer {
         const auto file = dir;
         Store::Data data = Store::load(file);
         Core core(data, newInstance());
+        core.setExe(selfPath());
 
         // bound last, so no client sees a core that is still loading
-        unlink(sock.c_str());
-        const int listenFd = socket(AF_UNIX, SOCK_STREAM, 0);
-        sockaddr_un addr{};
-        addr.sun_family = AF_UNIX;
-        std::strncpy(addr.sun_path, sock.c_str(), sizeof(addr.sun_path) - 1);
-        if (listenFd < 0 || bind(listenFd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 || listen(listenFd, 16) != 0) {
-            std::fprintf(stderr, "imcode: cannot listen at %s: %s\n", sock.c_str(), std::strerror(errno));
+        std::filesystem::remove(path, ec);
+        const sock::Handle listenFd = sock::listenAt(path);
+        if (listenFd == sock::kBad) {
+            std::fprintf(stderr, "imcode: cannot listen at %s: %s\n", path.c_str(), std::strerror(errno));
             return 1;
         }
-        chmod(sock.c_str(), 0600);
-        setNonBlocking(listenFd);
-        if (ftruncate(lockFd, 0) == 0) { // where it listens, for a client with another environment
-            const ssize_t written = write(lockFd, sock.data(), sock.size());
-            (void)written;
-        }
+#ifndef _WIN32
+        chmod(path.c_str(), 0600);
         signal(SIGPIPE, SIG_IGN);
+#endif
+        lock.write(path); // where it listens, for a client with another environment
         signal(SIGTERM, [](int) { stopRequested = 1; });
         signal(SIGINT, [](int) { stopRequested = 1; });
-        std::fprintf(stderr, "imcode: core listening at %s\n", sock.c_str());
+        std::fprintf(stderr, "imcode: core listening at %s\n", path.c_str());
 
         std::vector<Conn> conns;
         auto dropClient = [&](size_t i) {
             core.disconnect(conns[i].id);
-            close(conns[i].fd);
+            sock::closeHandle(conns[i].fd);
             conns.erase(conns.begin() + static_cast<std::ptrdiff_t>(i));
         };
         auto save = [&] {
@@ -255,30 +339,30 @@ namespace CoreServer {
         auto lastSave = std::chrono::steady_clock::now();
         constexpr size_t kOutLimit = 8u << 20; // a client this far behind is dropped; it resumes
         while (!stopRequested && !core.stopRequested()) {
-            std::vector<pollfd> fds{{listenFd, POLLIN, 0}};
+            std::vector<sock::Wait> waits{{listenFd, false, false}};
             for (const auto& c : conns) {
-                fds.push_back({c.fd, static_cast<short>(POLLIN | (c.out.empty() ? 0 : POLLOUT)), 0});
+                waits.push_back({c.fd, !c.out.empty(), false});
             }
             // shortcut: a tick of 100 ms while idle; the agents' own wake-up could end the wait early
-            poll(fds.data(), fds.size(), core.anyBusy() ? 20 : 100);
+            sock::waitFor(waits, core.anyBusy() ? 20 : 100);
             attachedClients = static_cast<int>(conns.size());
             workingThreads = core.busyCount();
-            if (fds[0].revents & POLLIN) {
-                while (const int fd = accept(listenFd, nullptr, nullptr)) {
-                    if (fd < 0) {
+            if (waits[0].readable) {
+                while (const sock::Handle fd = sock::acceptOne(listenFd)) {
+                    if (fd == sock::kBad) {
                         break;
                     }
-                    setNonBlocking(fd);
+                    sock::setNonBlocking(fd);
                     conns.push_back({fd, core.connect(), {}, {}});
                 }
             }
             for (size_t i = conns.size(); i-- > 0;) {
-                if (i + 1 >= fds.size() || !(fds[i + 1].revents & (POLLIN | POLLHUP | POLLERR))) {
+                if (i + 1 >= waits.size() || !waits[i + 1].readable) {
                     continue;
                 }
                 char buf[65536];
-                const ssize_t n = read(conns[i].fd, buf, sizeof buf);
-                if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
+                const long n = sock::recvSome(conns[i].fd, buf, sizeof buf);
+                if (n == 0 || (n < 0 && !sock::wouldBlock())) {
                     dropClient(i);
                     continue;
                 }
@@ -311,44 +395,51 @@ namespace CoreServer {
         }
         save();
         for (auto& c : conns) {
-            close(c.fd);
+            sock::closeHandle(c.fd);
         }
-        unlink(sock.c_str());
+        sock::closeHandle(listenFd);
+        std::filesystem::remove(path, ec);
         trace::event("core.stop", "");
         return 0;
     }
 
 
     int stop(const std::filesystem::path& dir) {
-        const std::string sock = socketPath(dir);
-        const int fd = dial(sock);
-        if (fd < 0) {
-            std::fprintf(stderr, "imcode: no core is running for %s\n", dir.c_str());
+        const std::string path = socketPath(dir);
+        const sock::Handle fd = sock::dial(path);
+        if (fd == sock::kBad) {
+            std::fprintf(stderr, "imcode: no core is running for %s\n", dir.string().c_str());
             return 0; // already stopped is stopped
         }
         const std::string request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server.stop\",\"params\":{}}\n";
-        if (write(fd, request.data(), request.size()) < 0) {
-            close(fd);
+        if (sock::sendSome(fd, request.data(), request.size()) < 0) {
+            sock::closeHandle(fd);
             return 1;
         }
         char buf[256];
-        while (read(fd, buf, sizeof buf) > 0) { // until it closes: it saved and left
+        while (sock::recvSome(fd, buf, sizeof buf) > 0) { // until it closes: it saved and left
         }
-        close(fd);
+        sock::closeHandle(fd);
         return 0;
     }
 
+#ifdef _WIN32
+    int connect(const std::filesystem::path&) { // shortcut: the stdin and stdout relay is for a remote host, and Windows is not one yet
+        std::fprintf(stderr, "imcode: --connect is not available on Windows\n");
+        return 2;
+    }
+#else
     int connect(const std::filesystem::path& dir) {
-        std::string sock = socketPath(dir);
+        std::string path = socketPath(dir);
         if (std::ifstream in(dir / "core.lock"); in) { // the core wrote where it listens
             std::string where;
             std::getline(in, where);
             if (!where.empty()) {
-                sock = where;
+                path = where;
             }
         }
-        const int fd = dial(sock);
-        if (fd < 0) {
+        const sock::Handle fd = sock::dial(path);
+        if (fd == sock::kBad) {
             std::fprintf(stderr, "imcode: no core is running for %s (start one with imcode --core)\n", dir.c_str());
             return 1;
         }
@@ -356,12 +447,12 @@ namespace CoreServer {
         char buf[65536];
         bool stdinOpen = true;
         for (;;) {
-            pollfd fds[2] = {{fd, POLLIN, 0}, {0, static_cast<short>(stdinOpen ? POLLIN : 0), 0}};
+            pollfd fds[2] = {{static_cast<int>(fd), POLLIN, 0}, {0, static_cast<short>(stdinOpen ? POLLIN : 0), 0}};
             if (poll(fds, 2, -1) < 0 && errno != EINTR) {
                 return 1;
             }
             if (fds[0].revents & (POLLIN | POLLHUP)) {
-                const ssize_t n = read(fd, buf, sizeof buf);
+                const long n = sock::recvSome(fd, buf, sizeof buf);
                 if (n <= 0) {
                     return 0; // the core went away
                 }
@@ -373,13 +464,14 @@ namespace CoreServer {
                 const ssize_t n = read(0, buf, sizeof buf);
                 if (n <= 0) {
                     stdinOpen = false;
-                    shutdown(fd, SHUT_WR); // no more requests; the answers still come
-                } else if (write(fd, buf, static_cast<size_t>(n)) < 0) {
+                    sock::shutdownWrite(fd); // no more requests; the answers still come
+                } else if (sock::sendSome(fd, buf, static_cast<size_t>(n)) < 0) {
                     return 0;
                 }
             }
         }
     }
+#endif
 } // namespace CoreServer
 
 #endif

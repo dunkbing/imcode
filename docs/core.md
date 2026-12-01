@@ -1,6 +1,6 @@
 # Core: a background server for threads
 
-Status: steps 1 to 3 are built, and the window attaches to a core (step 4) on macOS and Linux: by default, unless **Keep working in the background** is off; where no core can run (Windows, iOS) the threads run in the window as before. Remote cores, the phone and the Windows and Linux tray are not built, and nothing here is released.
+Status: steps 1 to 3 are built, and the window attaches to a core (step 4) on macOS and Linux: by default, unless **Keep working in the background** is off; on Windows the core is built and tested headless (a Windows Server test host: the server test, the lock and agent turns), and its notification-area item is built but not yet seen on a real desktop; where no core can run (iOS) the threads run in the window as before. The phone and the Linux tray are not built, a Windows window does not put cores on other machines, and nothing here is released.
 
 ## Why
 
@@ -89,7 +89,7 @@ Each step ships on its own.
 
 ## Transport
 
-- **Local**: a Unix socket in a directory only the user can enter (mode 0700), a named pipe on Windows.
+- **Local**: a Unix socket in a directory only the user can enter (mode 0700); on Windows also a Unix socket (afunix, Windows 10 and newer) in the data folder, which only that user can read.
   There is no password: whoever can connect is the user, as with a shell.
 - **Remote**: `imcode --connect` on the host speaks the protocol on stdin and stdout, and the client runs it through the built-in ssh.
   It adds no encryption or login of its own: ssh does both.
@@ -281,7 +281,7 @@ A core started once lives for days, so its own environment goes stale: the ssh-a
 - **macOS:** the core must run apart from the window process and under its own app identity (a signed helper or a login item), or quitting the window ends the agents, and the OS ties network and file permission prompts to the wrong app.
   It starts at login through launchd.
 - **Linux:** a user service; on a remote host the login session ending stops processes unless lingering is on, so the app checks for it and shows the one command that fixes it.
-- **Windows:** a named pipe, started at login; ssh is run without a console window.
+- **Windows:** `imcode.exe --core` (or `imcode-core.exe`) runs the server on a thread and a notification-area item on the main one. Unix sockets (afunix), `select` for the wait, `LockFileEx` one byte past the text for the folder and session locks (so the socket path stays readable while held), and `CreateProcess` detached, outside its parent job, with only the log handle inherited. Agents start with no console window. Not done: started at login, the `--connect` relay (it is for remote hosts), and cores put on other machines from a Windows window.
 - Raise the open-file limit at start (macOS defaults to 256), and reap child processes, so many threads never exhaust descriptors or leave zombies.
 - Avoid idle wakeups: a core with nothing running does no periodic work other than the heartbeat.
 - A full disk must not kill the writer: report it, keep serving, retry.

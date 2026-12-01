@@ -12,6 +12,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(libssh2 CONFIG REQUIRED)
+find_package(ZLIB REQUIRED) # the embedded cores are stored gzip-compressed
 set(IMCODE_SSH $<IF:$<TARGET_EXISTS:libssh2::libssh2_shared>,libssh2::libssh2_shared,libssh2::libssh2_static>)
 # git for projects on this machine (remote ones run git on their host)
 find_package(libgit2 CONFIG REQUIRED)
@@ -83,7 +84,7 @@ file(GLOB IMGUI_CORE ${IMSHELL_IMGUI_DIR}/imgui*.cpp)
 imshell_embed_fonts(${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts)
 imshell_embed_images(${CMAKE_CURRENT_SOURCE_DIR}/assets/images) # none yet: both lookups must exist
 
-add_executable(imcode src/main.cpp src/onboarding.cpp src/palette.cpp src/sidebar.cpp src/thread_view.cpp src/core.cpp src/core_wire.cpp src/core_server.cpp src/core_client.cpp src/core_link.cpp
+add_executable(imcode src/main.cpp src/paste.cpp src/onboarding.cpp src/palette.cpp src/sidebar.cpp src/thread_view.cpp src/core.cpp src/core_wire.cpp src/core_server.cpp src/core_client.cpp src/core_link.cpp src/remote_core.cpp
                src/notify.cpp src/headless.cpp
                src/history.cpp src/diff.cpp src/git.cpp src/git_graph.cpp src/git_local.cpp src/thread.cpp src/remote.cpp src/store.cpp src/ssh.cpp src/ssh_keygen.cpp src/ssh_config.cpp src/keychain.cpp
                src/terminal.cpp src/terminal_view.cpp src/files_view.cpp src/changes_view.cpp src/graph_view.cpp src/log_view.cpp src/syntax.cpp
@@ -106,15 +107,58 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(IMCODE_HELPER_IN $<TARGET_FILE:imcode-helper>)
     set(IMCODE_HELPER_DEP imcode-helper)
 endif()
+# the core for macOS hosts: the same sources as core/CMakeLists.txt, built here with the app's libraries, stripped
+# and ad-hoc signed (Apple silicon will not run an unsigned binary), then embedded like the Linux ones
+if(APPLE AND NOT IOS)
+    set(CORE_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_executable(imcode-core ${CORE_SRC}/core_main.cpp ${CORE_SRC}/core.cpp ${CORE_SRC}/core_wire.cpp ${CORE_SRC}/core_server.cpp
+                   ${CORE_SRC}/diff.cpp ${CORE_SRC}/git.cpp ${CORE_SRC}/git_graph.cpp ${CORE_SRC}/git_local.cpp ${CORE_SRC}/thread.cpp ${CORE_SRC}/history.cpp
+                   ${CORE_SRC}/remote.cpp ${CORE_SRC}/store.cpp ${CORE_SRC}/ssh.cpp ${CORE_SRC}/ssh_keygen.cpp ${CORE_SRC}/ssh_config.cpp ${CORE_SRC}/keychain.cpp)
+    target_compile_definitions(imcode-core PRIVATE IMCODE_STANDALONE_CORE=1)
+    target_link_libraries(imcode-core PRIVATE acp::host ${IMCODE_SSH})
+    add_custom_command(TARGET imcode-core POST_BUILD
+        COMMAND strip -x $<TARGET_FILE:imcode-core> COMMAND codesign --force -s - $<TARGET_FILE:imcode-core> VERBATIM)
+    set(IMCODE_CORE_DARWIN_IN $<TARGET_FILE:imcode-core>)
+    set(IMCODE_CORE_DARWIN_DEP imcode-core)
+endif()
+# the core for Windows: the same sources, with the notification-area item (src/core_dock_win.cpp). the window spawns
+# itself as the core (imcode.exe --core); this one is for a machine or a script that has no window
+if(WIN32)
+    set(CORE_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_executable(imcode-core ${CORE_SRC}/core_main.cpp ${CORE_SRC}/core_dock_win.cpp ${CORE_SRC}/core.cpp ${CORE_SRC}/core_wire.cpp ${CORE_SRC}/core_server.cpp
+                   ${CORE_SRC}/diff.cpp ${CORE_SRC}/git.cpp ${CORE_SRC}/git_graph.cpp ${CORE_SRC}/git_local.cpp ${CORE_SRC}/thread.cpp ${CORE_SRC}/history.cpp
+                   ${CORE_SRC}/remote.cpp ${CORE_SRC}/store.cpp ${CORE_SRC}/ssh.cpp ${CORE_SRC}/ssh_keygen.cpp ${CORE_SRC}/ssh_config.cpp ${CORE_SRC}/keychain.cpp)
+    target_compile_definitions(imcode-core PRIVATE IMCODE_STANDALONE_CORE=1)
+    target_link_libraries(imcode-core PRIVATE acp::host ${IMCODE_SSH} user32 shell32)
+    target_sources(imcode PRIVATE src/core_dock_win.cpp)
+    target_link_libraries(imcode PRIVATE user32 shell32)
+endif()
+# the core for Linux hosts (scripts/build-core-linux): put there over ssh. none built: those machines keep running
+# their threads from this one
+set(IMCODE_CORE_LINUX_ARM64 "${CMAKE_CURRENT_SOURCE_DIR}/build-core-linux/imcode-core-aarch64" CACHE FILEPATH "")
+set(IMCODE_CORE_LINUX_X64 "${CMAKE_CURRENT_SOURCE_DIR}/build-core-linux/imcode-core-x86_64" CACHE FILEPATH "")
+foreach(arch ARM64 X64)
+    if(IOS OR NOT EXISTS "${IMCODE_CORE_LINUX_${arch}}") # a phone does not put cores on machines
+        set(IMCODE_CORE_LINUX_${arch} "")
+    endif()
+endforeach()
 foreach(embed "helper_bytes|kHelperBytes|${IMCODE_HELPER_IN}|${IMCODE_HELPER_DEP}"
-              "helper_source|kHelperSource|${CMAKE_CURRENT_SOURCE_DIR}/src/helper_linux.c|")
+              "helper_source|kHelperSource|${CMAKE_CURRENT_SOURCE_DIR}/src/helper_linux.c|"
+              "core_linux_arm64|kCoreLinuxArm64|${IMCODE_CORE_LINUX_ARM64}||1"
+              "core_linux_x64|kCoreLinuxX64|${IMCODE_CORE_LINUX_X64}||1"
+              "core_darwin_arm64|kCoreDarwinArm64|${IMCODE_CORE_DARWIN_IN}|${IMCODE_CORE_DARWIN_DEP}|1")
     string(REPLACE "|" ";" embed "${embed}")
     list(GET embed 0 file)
     list(GET embed 1 symbol)
     list(GET embed 2 input)
     list(GET embed 3 dep)
+    list(LENGTH embed embedLength)
+    set(gzip 0)
+    if(embedLength GREATER 4)
+        list(GET embed 4 gzip) # the cores are stored compressed: about a third of the size
+    endif()
     add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/${file}.cpp
-        COMMAND ${CMAKE_COMMAND} "-DIN=${input}" "-DOUT=${CMAKE_BINARY_DIR}/${file}.cpp" "-DNAME=${symbol}"
+        COMMAND ${CMAKE_COMMAND} "-DIN=${input}" "-DOUT=${CMAKE_BINARY_DIR}/${file}.cpp" "-DNAME=${symbol}" "-DGZIP=${gzip}"
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_helper.cmake
         DEPENDS ${dep} ${input} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_helper.cmake VERBATIM)
     target_sources(imcode PRIVATE ${CMAKE_BINARY_DIR}/${file}.cpp)
@@ -153,7 +197,7 @@ endif()
 imshell_app(imcode NAME ImCode ID io.github.dunkbing.imcode VERSION ${IMCODE_VERSION}
             APPCAST "${IMCODE_APPCAST_URL}" PUBLIC_KEY "${IMCODE_UPDATE_KEY}"
             ICON ${CMAKE_CURRENT_SOURCE_DIR}/assets/icon/imcode.icns ICON_ICO ${CMAKE_CURRENT_SOURCE_DIR}/assets/icon/imcode.ico)
-target_link_libraries(imcode PRIVATE imshell::imshell imshell::components imshell::markdown acp::host ${IMCODE_SSH} ghostty-vt-static)
+target_link_libraries(imcode PRIVATE imshell::imshell imshell::components imshell::markdown acp::host ${IMCODE_SSH} ghostty-vt-static ZLIB::ZLIB)
 if(IOS) # imshell_app writes no ios plist
     configure_file(cmake/Info-iOS.plist.in ${CMAKE_BINARY_DIR}/Info-iOS.plist @ONLY)
     set_target_properties(imcode PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_BINARY_DIR}/Info-iOS.plist)
@@ -225,10 +269,32 @@ if(IMCODE_BUILD_TESTS)
     add_test(NAME imcode-terminal COMMAND imcode-terminal-test)
     add_executable(imcode-syntax-test tests/syntax_test.cpp src/syntax.cpp)
     add_test(NAME imcode-syntax COMMAND imcode-syntax-test)
+    add_executable(imcode-rank-test tests/rank_test.cpp)
+    add_test(NAME imcode-rank COMMAND imcode-rank-test)
+    add_executable(imcode-session-lock-test tests/session_lock_test.cpp)
+    add_test(NAME imcode-session-lock COMMAND imcode-session-lock-test)
     add_test(NAME imcode-thread COMMAND imcode-thread-test $<TARGET_FILE:acp-echo-agent>)
+    add_executable(imcode-remote-core-check tests/remote_core_check.cpp src/remote_core.cpp src/core_client.cpp src/core_link.cpp src/core_wire.cpp src/diff.cpp src/git.cpp src/git_graph.cpp src/git_local.cpp src/thread.cpp src/history.cpp src/remote.cpp src/store.cpp src/ssh.cpp src/ssh_keygen.cpp src/ssh_config.cpp src/keychain.cpp ${CMAKE_BINARY_DIR}/core_linux_arm64.cpp ${CMAKE_BINARY_DIR}/core_linux_x64.cpp ${CMAKE_BINARY_DIR}/core_darwin_arm64.cpp)
+    target_link_libraries(imcode-remote-core-check PRIVATE acp::host ${IMCODE_SSH} ZLIB::ZLIB)
+    add_executable(imcode-paste-test tests/paste_test.cpp src/paste.cpp)
+    target_link_libraries(imcode-paste-test PRIVATE imshell::imshell)
+    add_test(NAME imcode-paste COMMAND imcode-paste-test)
+    add_executable(imcode-link-test tests/link_test.cpp)
+    add_test(NAME imcode-link COMMAND imcode-link-test)
+    add_executable(imcode-forward-check tests/forward_check.cpp src/ssh.cpp src/ssh_keygen.cpp src/ssh_config.cpp src/keychain.cpp)
+    target_link_libraries(imcode-forward-check PRIVATE acp::host ${IMCODE_SSH})
     add_executable(imcode-core-run-test tests/core_run_test.cpp src/core.cpp src/core_client.cpp src/core_wire.cpp src/diff.cpp src/git.cpp src/git_graph.cpp src/git_local.cpp src/thread.cpp src/history.cpp src/remote.cpp src/store.cpp src/ssh.cpp src/ssh_keygen.cpp src/ssh_config.cpp src/keychain.cpp)
     target_link_libraries(imcode-core-run-test PRIVATE acp::host ${IMCODE_SSH})
     add_test(NAME imcode-core-run COMMAND imcode-core-run-test $<TARGET_FILE:acp-echo-agent>)
+    add_executable(imcode-core-server-test tests/core_server_test.cpp src/core_server.cpp src/core.cpp src/core_wire.cpp src/diff.cpp src/git.cpp src/git_graph.cpp src/git_local.cpp src/thread.cpp src/history.cpp src/remote.cpp src/store.cpp src/ssh.cpp src/ssh_keygen.cpp src/ssh_config.cpp src/keychain.cpp)
+    target_link_libraries(imcode-core-server-test PRIVATE acp::host ${IMCODE_SSH})
+    target_compile_definitions(imcode-core-server-test PRIVATE IMCODE_STANDALONE_CORE=1)
+    add_test(NAME imcode-core-server COMMAND imcode-core-server-test)
+    add_executable(imcode-core-drop-check tests/core_drop_check.cpp src/core_client.cpp src/core_link.cpp src/core_wire.cpp src/diff.cpp src/git.cpp src/git_graph.cpp src/git_local.cpp src/thread.cpp src/history.cpp src/remote.cpp src/store.cpp src/ssh.cpp src/ssh_keygen.cpp src/ssh_config.cpp src/keychain.cpp)
+    target_link_libraries(imcode-core-drop-check PRIVATE acp::host ${IMCODE_SSH})
+    if(APPLE AND NOT IOS)
+        add_test(NAME imcode-core-drop COMMAND imcode-core-drop-check $<TARGET_FILE:imcode-core> $<TARGET_FILE:acp-echo-agent> ${CMAKE_BINARY_DIR}/core-drop-scratch)
+    endif()
     # screenshots of the ui in a few states against tests/ui/golden (scripts/dev check --update after a change on purpose)
     find_program(IMCODE_MAGICK magick)
     if(APPLE AND NOT IOS AND IMCODE_MAGICK)

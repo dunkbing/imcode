@@ -2,7 +2,7 @@
 #include "platform.hpp"
 #include "app.hpp"
 #include "core_server.hpp"
-#if defined(__APPLE__) && !TARGET_OS_IPHONE
+#if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(_WIN32)
 #include "core_dock.hpp"
 #endif
 #if !TARGET_OS_IPHONE
@@ -324,11 +324,11 @@ void App::setup() {
                                   .highlighter = [](const std::string& language) {
                                       return codeColors(fenceLang(language));
                                   },
-                                  .openLink = [this](const std::string& url) {
+                                  .copyIcon = icon::copy(),
+                                  .copiedIcon = icon::check(),
+                                  .openLink = [this](const std::string& url) { // in the struct's order: msvc requires it
                                       return followLink(url);
-                                  },
-                                  .copyIcon = ICON_FA_COPY,
-                                  .copiedIcon = ICON_FA_CHECK});
+                                  }});
     AcpHost::setWake([this] {
         imshell::requestFrames();
         hostWake.notify_one();
@@ -446,7 +446,7 @@ void App::agentIconAt(const std::string& agentId, ImVec2 min, float size) {
         tint = colour->second;
     }
     if (it->second == ImTextureID{}) {
-        ImGui::GetWindowDrawList()->AddText(min, ImGui::GetColorU32(tint), ICON_FA_ROBOT);
+        ImGui::GetWindowDrawList()->AddText(min, ImGui::GetColorU32(tint), icon::robot());
         return;
     }
     ImGui::GetWindowDrawList()->AddImage(it->second, min, ImVec2(min.x + size, min.y + size), ImVec2(0, 0),
@@ -499,7 +499,7 @@ void App::projectPopup() {
     };
     for (int i = 0; i < static_cast<int>(data.projects.size()); ++i) {
         const Store::Project& p = data.projects[i];
-        if (row(std::to_string(i), p.host.empty() ? ICON_FA_FOLDER : ICON_FA_SERVER,
+        if (row(std::to_string(i), p.host.empty() ? icon::folder() : icon::server(),
                 std::filesystem::path(p.cwd).filename().string(),
                 p.host.empty() ? p.cwd : p.host + ":" + p.cwd, i == project)) {
             switchProjectTo = i;
@@ -507,7 +507,7 @@ void App::projectPopup() {
         }
     }
     ImGui::Separator();
-    if (row("add", ICON_FA_FOLDER_PLUS, "Add project...", "", false)) {
+    if (row("add", icon::folder_plus(), "Add project...", "", false)) {
         paletteOpen();
         ImGui::CloseCurrentPopup();
     }
@@ -579,7 +579,7 @@ void App::save() {
 
 // the threads run in a core (started when none runs) and this window mirrors them
 bool App::attach() {
-    const int fd = CoreServer::attach(dataDir_, true);
+    const auto fd = CoreServer::attach(dataDir_, true);
     if (fd < 0) {
         trace::warn("core", "no core to attach to: the threads run in this window");
         return false;
@@ -839,7 +839,7 @@ void App::hostLoop() {
             if (link->closed() && nowMs() - redialAt > 2000) {
                 redialAt = nowMs();
                 client->lost();
-                if (const int fd = CoreServer::attach(dataDir_, false); fd >= 0) {
+                if (const auto fd = CoreServer::attach(dataDir_, false); fd >= 0) {
                     link = std::make_unique<CoreLink>(fd);
                     link->onArrive = [] { AcpHost::wake(); };
                     client->start();
@@ -1581,7 +1581,7 @@ void App::frame() {
         ImGui::SameLine();
         ImGui::SetCursorScreenPos(ImVec2(bar.pos.x + bar.size.x - bar.rightInset - (3 * barButtonSize().x + 2 * 6 + 10),
                                          ImGui::GetCursorScreenPos().y));
-        if (barButton(ICON_FA_TERMINAL, terminalOpen)) {
+        if (barButton(icon::terminal(), terminalOpen)) {
             toggleTerminal();
         }
         if (ImGui::IsItemHovered()) {
@@ -1602,9 +1602,9 @@ void App::frame() {
                 tip("%s", hint);
             }
         };
-        panelButton(ICON_FA_FOLDER_TREE, 0, "Files (Ctrl+B)");
+        panelButton(icon::folder_tree(), 0, "Files (Ctrl+B)");
         ImGui::SameLine(0, 6);
-        panelButton(ICON_FA_CODE_BRANCH, 1, "Changes");
+        panelButton(icon::code_branch(), 1, "Changes");
     } else if (!(data.onboarded && TARGET_OS_IPHONE && narrow && phoneBold)) {
         ImGui::TextColored(colors.subtext0, "ImCode");
     }
@@ -1638,7 +1638,7 @@ void App::frame() {
         float sidebarEdge = 0; // where the sidebar ends (0 = none)
         float filesX = 0, filesTop = 0, filesBottom = 0; // the files panel's left edge, top and bottom (0 = not shown)
         const imshell::ResizableOptions lines{.line = ImGui::GetColorU32(themeColors().surface1),
-                                              .lit = ImGui::GetColorU32(themeColors().blue)};
+                                              .lit = ImGui::GetColorU32(themeColors().surface1)};
         // the thread: the chat (the terminal under it) and the files beside it, or the files
         // alone where there is no room for both
         const auto threadArea = [&] {
@@ -1652,9 +1652,9 @@ void App::frame() {
                 if (data.projects.empty()) {
                     // the other ways to the same place, centred under the button
                     const std::string mod = ImGui::GetIO().ConfigMacOSXBehaviors ? "Cmd" : "Ctrl";
-                    const std::string hints[] = {std::string(ICON_FA_FOLDER_PLUS "  The folder button, top left"),
-                                                 std::string(ICON_FA_KEYBOARD "  ") + mod + "+Shift+P, then Add project",
-                                                 std::string(ICON_FA_SERVER "  Pick a host there for a folder over ssh")};
+                    const std::string hints[] = {std::string(icon::label(icon::folder_plus(), "  The folder button, top left").c_str()),
+                                                 std::string(icon::label(icon::keyboard(), "  ").c_str()) + mod + "+Shift+P, then Add project",
+                                                 std::string(icon::label(icon::server(), "  Pick a host there for a folder over ssh").c_str())};
                     ImGui::Dummy(ImVec2(0, Theme::Spacing::L));
                     const float width = ImGui::GetContentRegionAvail().x;
                     for (const auto& hint : hints) {
@@ -2175,7 +2175,7 @@ int main(int argc, char** argv) {
         const char* dataDir = std::getenv("IMCODE_DATA_DIR");
         const std::filesystem::path dir = dataDir ? dataDir : imshell::DataDir("imcode");
         const std::string_view mode = argv[1];
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(_WIN32)
         if (mode == "--core") {
             const EmbeddedImage* tray = findEmbeddedImage("tray");
             return CoreDock::run(dir, tray ? tray->data : nullptr, tray ? tray->size : 0); // the core with a menu-bar item

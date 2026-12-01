@@ -129,7 +129,7 @@ void App::agentRows(bool narrow) {
         } else {
             if (on) {
                 alignRight(narrow ? 90 + 28 : 90 + 80);
-                ImGui::TextColored(colors.green, narrow ? ICON_FA_CHECK : ICON_FA_CHECK " Ready");
+                ImGui::TextColored(colors.green, "%s", (narrow ? std::string(icon::check()) : icon::label(icon::check(), " Ready")).c_str());
             }
             alignRight(90);
             if (imshell::Button(on ? "Turn off" : "Turn on", imshell::ButtonVariant::Secondary,
@@ -257,7 +257,7 @@ bool App::machineDialog(bool inSettings) {
         ImGui::SameLine();
         const float closeSize = ImGui::GetFrameHeight();
         ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - closeSize);
-        const bool closeX = imshell::IconButton(ICON_FA_XMARK, imshell::ButtonVariant::Secondary, ImVec2(closeSize, closeSize));
+        const bool closeX = imshell::IconButton(icon::xmark(), imshell::ButtonVariant::Secondary, ImVec2(closeSize, closeSize));
         ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
         ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
         ImGui::TextWrapped(TARGET_OS_IPHONE ? "A server, a Mac mini, a box at home. ImCode reaches it over ssh."
@@ -282,7 +282,7 @@ bool App::machineDialog(bool inSettings) {
             header = true;
             ImGui::PushID(entry.alias.c_str());
             ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(colors.overlay1, ICON_FA_SERVER);
+            ImGui::TextColored(colors.overlay1, "%s", icon::server());
             ImGui::SameLine(0, 12);
             ImGui::TextUnformatted(entry.alias.c_str());
             if (!entry.hostname.empty()) {
@@ -357,7 +357,7 @@ bool App::machineDialog(bool inSettings) {
                                         "  >";
             ImDrawList* draw = ImGui::GetWindowDrawList();
             const float textY = rowAt.y + (rowHeight - ImGui::GetTextLineHeight()) / 2;
-            draw->AddText(ImVec2(rowAt.x + 4, textY), ImGui::ColorConvertFloat4ToU32(colors.text), ICON_FA_KEY "   Keys");
+            draw->AddText(ImVec2(rowAt.x + 4, textY), ImGui::ColorConvertFloat4ToU32(colors.text), icon::label(icon::key(), "   Keys").c_str());
             draw->AddText(ImVec2(rowAt.x + rowWidth - ImGui::CalcTextSize(summary.c_str()).x - 4, textY),
                           ImGui::ColorConvertFloat4ToU32(colors.overlay1), summary.c_str());
             keysSheetDraw();
@@ -449,21 +449,21 @@ void App::keysSheetDraw() {
         if (!chosen) {
             draw->AddRect(min, ImVec2(min.x + box, min.y + box), ImGui::GetColorU32(colors.overlay0), 6);
         } else {
-            const ImVec2 mark = ImGui::CalcTextSize(ICON_FA_CHECK);
+            const ImVec2 mark = ImGui::CalcTextSize(icon::check());
             draw->AddText(ImVec2(min.x + (box - mark.x) * 0.5f, min.y + (box - mark.y) * 0.5f),
-                          ImGui::GetColorU32(imshell::CurrentTheme().background), ICON_FA_CHECK);
+                          ImGui::GetColorU32(imshell::CurrentTheme().background), icon::check());
         }
-        const std::string label = std::string(ICON_FA_KEY "  ") + key;
+        const std::string label = std::string(icon::label(icon::key(), "  ").c_str()) + key;
         draw->AddText(ImVec2(min.x + box + 12, at.y + (h - ImGui::GetTextLineHeight()) * 0.5f), ImGui::GetColorU32(colors.text), label.c_str());
         if (hasPublic) {
             ImGui::SameLine(0, 8);
-            if (imshell::IconButton(ICON_FA_COPY, imshell::ButtonVariant::Secondary, ImVec2(h, h))) {
+            if (imshell::IconButton(icon::copy(), imshell::ButtonVariant::Secondary, ImVec2(h, h))) {
                 ImGui::SetClipboardText(machinePublic[key].c_str());
                 machineNotice = "Public key copied. Add it to ~/.ssh/authorized_keys on the machine.";
             }
         }
         ImGui::SameLine(0, 8);
-        if (imshell::IconButton(ICON_FA_TRASH, imshell::ButtonVariant::Secondary, ImVec2(h, h))) {
+        if (imshell::IconButton(icon::trash(), imshell::ButtonVariant::Secondary, ImVec2(h, h))) {
             Ssh::removeKey(key);
             machineKeysStale = true;
         }
@@ -658,7 +658,7 @@ void App::settingsDraw() {
     ImGui::PopFont();
     ImGui::SameLine();
     ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - button);
-    bool close = imshell::IconButton(ICON_FA_XMARK, imshell::ButtonVariant::Secondary, ImVec2(button, button));
+    bool close = imshell::IconButton(icon::xmark(), imshell::ButtonVariant::Secondary, ImVec2(button, button));
     ImGui::Dummy(ImVec2(0, Theme::Spacing::M));
 
     // the pages: a list at the left, a row of them when the window is narrow
@@ -666,8 +666,8 @@ void App::settingsDraw() {
         const char* icon;
         const char* name;
     };
-    static constexpr Page pages[] = {{ICON_FA_PALETTE, "Appearance"}, {ICON_FA_ROBOT, "Agents"}, {ICON_FA_SERVER, "Machines"},
-                                     {ICON_FA_BELL, "Alerts"},        {ICON_FA_CIRCLE_INFO, "About"}};
+    static const Page pages[] = {{icon::palette(), "Appearance"}, {icon::robot(), "Agents"}, {icon::server(), "Machines"},
+                                     {icon::bell(), "Alerts"},        {icon::circle_info(), "About"}};
     if (narrow) {
         // five equal cells, each icon centred; a plain button, since a selectable would close the dialog
         const float cell = ImGui::GetContentRegionAvail().x / 5, height = button + 8;
@@ -759,8 +759,8 @@ void App::settingsDraw() {
             const float line = ImGui::GetTextLineHeight();
             draw->AddText(ImVec2(at.x + 2, to.y + 6), ink(chosen ? colors.text : colors.subtext0), theme.name);
             if (chosen) {
-                draw->AddText(ImVec2(at.x + card - ImGui::CalcTextSize(ICON_FA_CHECK).x - 2, to.y + 6 + (line - ImGui::GetFontSize()) * 0.5f),
-                              ink(colors.blue), ICON_FA_CHECK);
+                draw->AddText(ImVec2(at.x + card - ImGui::CalcTextSize(icon::check()).x - 2, to.y + 6 + (line - ImGui::GetFontSize()) * 0.5f),
+                              ink(colors.blue), icon::check());
             }
             if (pick) {
                 applyTheme(theme.id);
@@ -792,13 +792,13 @@ void App::settingsDraw() {
                                                         ImGui::GetColorU32(live ? colors.green : colors.surface2));
             bool forget = false;
             if (removable) {
-                const float small = ImGui::GetFrameHeightWithSpacing() - ImGui::GetStyle().ItemSpacing.y - 4;
-                ImGui::SetCursorScreenPos(ImVec2(right - 24, at.y + rowH / 2 - 4 - small / 2));
+                const float compact = ImGui::GetFrameHeightWithSpacing() - ImGui::GetStyle().ItemSpacing.y - 4;
+                ImGui::SetCursorScreenPos(ImVec2(right - 24, at.y + rowH / 2 - 4 - compact / 2));
                 ImGui::PushID(name.c_str());
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
                 ImGui::PushStyleColor(ImGuiCol_Text, colors.overlay1);
                 ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
-                forget = ImGui::SmallButton(ICON_FA_TRASH);
+                forget = ImGui::SmallButton(icon::trash());
                 ImGui::PopStyleColor(2);
                 ImGui::PopStyleVar();
                 if (ImGui::IsItemHovered()) {
@@ -888,7 +888,7 @@ void App::settingsDraw() {
             const ImVec2 from = ImGui::GetCursorScreenPos();
             ImGui::TextColored(colors.subtext0, "ImCode " IMCODE_VERSION "  " IMCODE_COMMIT);
             ImGui::SameLine(0, Theme::Spacing::S);
-            ImGui::TextColored(colors.overlay0, ICON_FA_COPY);
+            ImGui::TextColored(colors.overlay0, "%s", icon::copy());
             if (ImGui::IsMouseHoveringRect(from, ImGui::GetItemRectMax())) { // the line and its icon are one target
                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                 tip("Copy the version and commit");
@@ -990,7 +990,7 @@ void App::onboarding() {
         }
         for (const auto& host : data.machines) {
             ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(colors.overlay1, ICON_FA_SERVER);
+            ImGui::TextColored(colors.overlay1, "%s", icon::server());
             ImGui::SameLine(0, 12);
             ImGui::TextUnformatted(host.c_str());
         }
@@ -1022,7 +1022,7 @@ void App::onboarding() {
         endSection();
 
         beginSection("Phone", narrow);
-        wrapped(colors.subtext0, ICON_FA_MOBILE_SCREEN "  Use imcode on your phone: not yet");
+        wrapped(colors.subtext0, icon::label(icon::mobile_screen(), "  Use imcode on your phone: not yet").c_str());
         endSection();
     }
     ImGui::Separator();

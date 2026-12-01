@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <ctime>
 
 // a timing log for finding slow steps: one line per event or timed span, in <data dir>/trace.log
 // (the run before it is kept as trace.prev.log). header only, safe from any thread. it holds
@@ -25,6 +26,7 @@ namespace trace {
         inline constexpr size_t maxBytes = 5u << 20;
         inline const auto start = std::chrono::steady_clock::now();
         inline std::atomic<int> nextThread{0};
+        inline double lastAt = -1, lastSlept = 0; // the last line's time, and the sleep counter then (under mu)
 
         inline int threadTag() {
             thread_local const int tag = nextThread++; // 0 is the first thread to log: the ui
@@ -34,6 +36,34 @@ namespace trace {
 
     [[nodiscard]] inline double nowMs() {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - detail::start).count();
+    }
+
+    // how long the machine has slept in this run (ms). steady_clock counts sleep on macOS (CLOCK_MONOTONIC_RAW),
+    // so the wake of a laptop is seen as the clock that counts sleep running ahead of the one that does not
+    [[nodiscard]] inline double sleptMs() {
+#if defined(__APPLE__)
+        return static_cast<double>(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e6;
+#elif defined(__linux__)
+        timespec boot{}, mono{};
+        clock_gettime(CLOCK_BOOTTIME, &boot);
+        clock_gettime(CLOCK_MONOTONIC, &mono);
+        return static_cast<double>(boot.tv_sec - mono.tv_sec) * 1e3 + static_cast<double>(boot.tv_nsec - mono.tv_nsec) / 1e6;
+#else
+        return 0; // shortcut: Windows has no cheap counter that leaves sleep out; no wake is seen there
+#endif
+    }
+
+    [[nodiscard]] inline std::string wallClock() {
+        const std::time_t t = std::time(nullptr);
+        std::tm tm{};
+#ifdef _WIN32
+        localtime_s(&tm, &t);
+#else
+        localtime_r(&t, &tm);
+#endif
+        char buf[32];
+        std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M:%S", &tm);
+        return buf;
     }
 
     inline void open(const std::filesystem::path& dir) {
@@ -80,6 +110,14 @@ namespace trace {
         const double at = nowMs();
         const int tag = detail::threadTag();
         std::lock_guard lock(detail::mu);
+        // a long silence in the log: the wall clock and how much of it was sleep say whether the process was asleep
+        if (detail::lastAt >= 0 && at - detail::lastAt > 5000) {
+            const double slept = sleptMs();
+            detail::written += static_cast<size_t>(std::fprintf(detail::file, "%9.1f t%d gap  ms=%.0f slept_ms=%.0f wall=%s\n", at, tag,
+                                                                at - detail::lastAt, slept - detail::lastSlept, wallClock().c_str()));
+        }
+        detail::lastAt = at;
+        detail::lastSlept = sleptMs();
         if (detail::written > detail::maxBytes) { // this file becomes trace.prev.log; the new one starts with the env lines
             std::fclose(detail::file);
             std::error_code ec;
