@@ -4,6 +4,10 @@
 #include "imshell/frames.hpp"
 #include "colors.hpp"
 #include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <vector>
+#include <cstdlib>
 
 using Theme = imshell::Theme;
 
@@ -65,6 +69,20 @@ namespace {
             }
         }
     }
+    // a drag selects cells in reading order; positions are on the screen as shown
+    struct Selection {
+        int ax = 0, ay = 0, bx = 0, by = 0;
+        bool down = false, active = false;
+        [[nodiscard]] bool covers(int x, int y) const {
+            if (!active) {
+                return false;
+            }
+            const bool swap = by < ay || (by == ay && bx < ax);
+            const int x0 = swap ? bx : ax, y0 = swap ? by : ay, x1 = swap ? ax : bx, y1 = swap ? ay : by;
+            return (y > y0 || (y == y0 && x >= x0)) && (y < y1 || (y == y1 && x <= x1));
+        }
+    };
+    Selection selection;
 } // namespace
 
 void App::toggleTerminal() {
@@ -74,7 +92,6 @@ void App::toggleTerminal() {
 }
 
 // the thread's terminal, filling what is left of the window below the chat
-// shortcut: no selection or copy; libghostty has selection gestures and a formatter for it
 void App::terminalPanel(Thread& t) {
     const Colors colors = themeColors();
     ImGui::PushStyleColor(ImGuiCol_ChildBg, colors.crust);
@@ -99,9 +116,12 @@ void App::terminalPanel(Thread& t) {
     auto& term = terminals[&t];
     const bool restart = term && term->failed() && focused && ImGui::IsKeyPressed(ImGuiKey_Enter, false);
     if (restart) {
+        trace::event("terminal.close", std::format("thread={} reason=restart", t.title.substr(0, 30)));
         term.reset();
     }
     if (!term) {
+        trace::event("terminal.spawn", std::format("thread={} host={} reason={}", t.title.substr(0, 30), t.host.empty() ? "local" : t.host,
+                                                    restart ? "restart" : t.signInWatch ? "sign-in" : "panel-open"));
         term = std::make_unique<Terminal>(
             [host = t.host, cwd = t.cwd](int c, int r, std::string& error) -> std::unique_ptr<Pty> {
                 if (host.empty()) {
@@ -124,10 +144,54 @@ void App::terminalPanel(Thread& t) {
         !(term->rowText(0) + term->rowText(1) + term->rowText(2)).empty()) {
         term->write(std::exchange(terminalRun, {}) + "\r");
     }
-    if (focused && !restart && !term->ended()) { // that enter is not the new shell's
+    // a sign-in typed there ends with a marker line: 0 goes on to the session, anything else is said on the card
+    if (t.signInWatch && terminalRun.empty() && !term->ended()) {
+        for (int y = 0; y < rows; ++y) {
+            const std::string line = term->rowText(y);
+            const size_t at = line.find("imcode-signin-exit:");
+            if (at == std::string::npos || at + 19 >= line.size() || !std::isdigit(static_cast<unsigned char>(line[at + 19]))) {
+                continue; // the typed command shows `%s` after the colon, the output a number
+            }
+            t.signInWatch = false;
+            t.signInExit = std::atoi(line.c_str() + at + 19);
+            if (t.signInExit == 0) {
+                for (auto& item : t.items) {
+                    if (item.kind == Item::Kind::Auth && item.terminalSignIn) {
+                        t.continueAfterTerminalSignIn(item);
+                        break;
+                    }
+                }
+            }
+            break;
+        }
+    }
+    const ImGuiIO& io = ImGui::GetIO();
+    // cmd+c on macos (imgui calls it ctrl there), ctrl+shift+c elsewhere: ctrl+c is the shell's
+    const bool copyChord = selection.active && focused && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false) &&
+                           (io.ConfigMacOSXBehaviors || io.KeyShift);
+    if (focused && !restart && !term->ended() && !copyChord) { // that enter is not the new shell's
+        if (io.InputQueueCharacters.Size > 0) {
+            selection.active = false;
+        }
         sendKeys(*term);
     }
+    const ImVec2 cursorAt = io.MousePos;
+    const int mx = std::clamp(static_cast<int>(std::floor((cursorAt.x - origin.x) / cell.x)), 0, cols - 1);
+    const int my = std::clamp(static_cast<int>(std::floor((cursorAt.y - origin.y) / cell.y)), 0, rows - 1);
+    bool released = false;
+    if (ImGui::IsWindowHovered() && ImGui::IsMouseClicked(0)) {
+        selection = {mx, my, mx, my, true, false};
+    } else if (selection.down) {
+        selection.down = ImGui::IsMouseDown(0);
+        released = !selection.down;
+        if (selection.down) {
+            selection.bx = mx;
+            selection.by = my;
+            selection.active = selection.active || mx != selection.ax || my != selection.ay;
+        }
+    }
     if (const float wheel = ImGui::GetIO().MouseWheel; wheel != 0 && ImGui::IsWindowHovered()) {
+        selection.active = false;
         // a notch is three rows; small trackpad steps still move one
         term->scroll(-static_cast<int>(wheel * 3 + (wheel > 0 ? 0.999f : -0.999f)));
     }
@@ -137,6 +201,8 @@ void App::terminalPanel(Thread& t) {
     ghostty_render_state_get(term->render, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor);
     const bool cursorShown = cursor.visible && cursor.viewport_has_value && !term->ended();
     ghostty_render_state_get(term->render, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &term->rows);
+    std::vector<std::vector<std::string>> grid(rows); // what each cell shows, for copying
+    std::vector<char> wrapped(rows, 0);
     const ImU32 textColor = ImGui::GetColorU32(colors.text);
     const ImU32 backColor = ImGui::GetColorU32(colors.crust);
     ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -144,6 +210,12 @@ void App::terminalPanel(Thread& t) {
     draw->ChannelsSplit(2);
     for (int y = 0; y < rows && ghostty_render_state_row_iterator_next(term->rows); ++y) {
         ghostty_render_state_row_get(term->rows, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &term->cells);
+        GhosttyRow raw = 0;
+        bool wraps = false;
+        if (ghostty_render_state_row_get(term->rows, GHOSTTY_RENDER_STATE_ROW_DATA_RAW, &raw) == GHOSTTY_SUCCESS) {
+            ghostty_row_get(raw, GHOSTTY_ROW_DATA_WRAP, &wraps);
+        }
+        wrapped[y] = wraps;
         for (int x = 0; x < cols && ghostty_render_state_row_cells_next(term->cells); ++x) {
             const ImVec2 at(origin.x + static_cast<float>(x) * cell.x,
                             origin.y + static_cast<float>(y) * cell.y);
@@ -180,14 +252,19 @@ void App::terminalPanel(Thread& t) {
                 draw->ChannelsSetCurrent(0);
                 draw->AddRectFilled(at, end, bg);
             }
+            if (selection.covers(x, y)) {
+                draw->ChannelsSetCurrent(0);
+                draw->AddRectFilled(at, end, ImGui::GetColorU32(ImGuiCol_TextSelectedBg));
+            }
             draw->ChannelsSetCurrent(1);
             uint8_t text[64];
             GhosttyBuffer buf{.ptr = text, .cap = sizeof(text), .len = 0};
-            if (!(style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) &&
-                ghostty_render_state_row_cells_get(
-                    term->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8, &buf) ==
-                    GHOSTTY_SUCCESS &&
-                buf.len > 0) {
+            const bool has = ghostty_render_state_row_cells_get(
+                                 term->cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8, &buf) ==
+                                 GHOSTTY_SUCCESS &&
+                             buf.len > 0;
+            grid[y].push_back(has ? std::string(reinterpret_cast<const char*>(text), buf.len) : " ");
+            if (has && !(style.flags & GHOSTTY_STYLE_FLAG_INVISIBLE)) {
                 const char* begin = reinterpret_cast<const char*>(text);
                 draw->AddText(at, fg, begin, begin + buf.len);
                 // shortcut: one font face; bold is drawn twice, italic stays upright
@@ -201,6 +278,55 @@ void App::terminalPanel(Thread& t) {
         }
     }
     draw->ChannelsMerge();
+    // cmd-click (ctrl-click elsewhere) on a link opens it; one on the host's localhost is forwarded
+    if (released && !selection.active && io.KeyCtrl) {
+        size_t from = static_cast<size_t>(my), to = from;
+        while (from > 0 && wrapped[from - 1]) {
+            --from;
+        }
+        while (to + 1 < static_cast<size_t>(rows) && wrapped[to]) {
+            ++to;
+        }
+        std::string line;
+        size_t at = 0;
+        for (size_t y = from; y <= to; ++y) {
+            for (size_t x = 0; x < grid[y].size(); ++x) {
+                if (y == static_cast<size_t>(my) && x == static_cast<size_t>(mx)) {
+                    at = line.size();
+                }
+                line += grid[y][x];
+            }
+        }
+        const size_t start = line.find_last_of(" ", at) == std::string::npos ? 0 : line.find_last_of(" ", at) + 1;
+        std::string word = line.substr(start, line.find(' ', at) == std::string::npos ? std::string::npos : line.find(' ', at) - start);
+        if (const size_t http = word.find("http"); http != std::string::npos && word.find("://", http) != std::string::npos) {
+            word = word.substr(http);
+            while (!word.empty() && std::string(".,;:)>]'\"").find(word.back()) != std::string::npos) {
+                word.pop_back();
+            }
+            openLink(t.host, word);
+        }
+    }
+    if (copyChord) {
+        // a row that wraps continues on the next: no line break there, so a long link stays one
+        const bool swap = selection.by < selection.ay || (selection.by == selection.ay && selection.bx < selection.ax);
+        const int x0 = swap ? selection.bx : selection.ax, y0 = swap ? selection.by : selection.ay;
+        const int x1 = swap ? selection.ax : selection.bx, y1 = swap ? selection.ay : selection.by;
+        std::string copied;
+        for (int y = y0; y <= y1 && y < rows; ++y) {
+            std::string line;
+            const int to = std::min(y == y1 ? x1 : cols - 1, static_cast<int>(grid[y].size()) - 1);
+            for (int x = y == y0 ? x0 : 0; x <= to; ++x) {
+                line += grid[y][x];
+            }
+            if (!wrapped[y] || y == y1) {
+                line.erase(line.find_last_not_of(' ') + 1);
+            }
+            copied += line;
+            copied += wrapped[y] || y == y1 ? "" : "\n";
+        }
+        ImGui::SetClipboardText(copied.c_str());
+    }
     if (!focused && cursorShown) {
         const ImVec2 at(origin.x + static_cast<float>(cursor.viewport_x) * cell.x,
                         origin.y + static_cast<float>(cursor.viewport_y) * cell.y);
@@ -214,4 +340,11 @@ void App::terminalPanel(Thread& t) {
     ImGui::EndChild();
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
+}
+
+void App::closeTerminal(const Thread* t, const char* reason) {
+    if (terminals.erase(t) > 0) {
+        trace::event("terminal.close", std::format("thread={} reason={}", t->title.substr(0, 30), reason));
+    }
+    terminalShown.erase(t);
 }

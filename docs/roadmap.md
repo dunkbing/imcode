@@ -224,3 +224,12 @@ The phone is remote only: it runs no agent and keeps no project of its own. It r
 - [ ] Hold to quit; reopen a closed view ([#165](https://github.com/dunkbing/imcode/issues/165))
 - [ ] Package managers: Homebrew, winget, scoop, deb, AUR, nix ([#166](https://github.com/dunkbing/imcode/issues/166))
 - [ ] Open-source licenses page ([#167](https://github.com/dunkbing/imcode/issues/167))
+
+## Open: ImCode sessions are missing from `claude -r`
+
+The Claude Code resume picker does not list sessions an ImCode agent wrote, locally and on a remote host; `claude --resume <id>` by id works (checked on copies under a new id).
+
+- Cause found (claude 2.1.326): the binary has `isHiddenFromSessionPicker`: a session is hidden when the first `entrypoint` in the file's first 64 KB (else the tail) is `sdk-cli`, `sdk-ts` or `sdk-py`, or its `sessionKind` is `daemon`/`daemon-worker`. ImCode's agent runs with `CLAUDE_CODE_ENTRYPOINT=sdk-ts`, so its files are hidden.
+- A file that starts with `cli` lines and continues from ImCode (local mealmoji `740bdb77`) should stay listed, since the head decides. Not run in the picker itself.
+- Repros: opc `f11f26c0-2c0b-4381-8386-f672dddb9efe` (all sdk-ts, 928 lines; `claude -r` in /home/opc/apps/expense lists only the empty cli session `b387a6c3`); local "middleman" thread `716c0500-2e7f-424b-9cd7-bd10bcde7c4b` (maybe `21d2d084`) in /Users/binhbui/code/dearsql.
+- Open: does `CLAUDE_CODE_ENTRYPOINT=cli` in the agent's env survive in stream-json mode (in `-p` mode it is replaced by `sdk-cli`, tried)? What does it change besides listing (telemetry attribution, SDK behaviour)? Is there a setting or flag that shows all sessions (none found in `claude --help`)? Workaround meanwhile: `claude --resume <sessionId>` from the thread's cwd.
