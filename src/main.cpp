@@ -14,9 +14,6 @@
 #include "code_colors.hpp"
 #include "imshell/text_input.hpp"
 #include "imshell/markdown.hpp"
-namespace RichMd {
-extern void (*TableLog)(const char*); // imgui_rich_md: told of a squeezed table column
-}
 #include "notify.hpp"
 #include "imgui_internal.h"
 #include "imshell/alert.hpp"
@@ -289,7 +286,6 @@ void App::setup() {
     if (const EmbeddedFont* thai = findEmbeddedFont("NotoSansThai-Regular")) {
         imshell::SetEmbeddedThaiFont(thai->data, thai->size); // used only when the system has no Thai font
     }
-    RichMd::TableLog = [](const char* s) { trace::line(s); }; // a squeezed markdown column, to find what shrinks it
     const EmbeddedFont* text = findEmbeddedFont("JetBrainsMono-Medium");
     const EmbeddedFont* icons = findEmbeddedFont("fa-solid-900");
     ImFont* base = nullptr;
