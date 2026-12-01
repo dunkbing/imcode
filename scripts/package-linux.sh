@@ -11,7 +11,8 @@ version=${IMCODE_VERSION:-$(sed -n 's/^project(imcode VERSION \([0-9.]*\).*/\1/p
 arch=$(uname -m)
 cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
-    -DIMCODE_UPDATER=ON -DIMCODE_VERSION="$version" -DIMCODE_MANIFEST_URL="$IMCODE_MANIFEST_URL"
+    -DIMCODE_UPDATER=ON -DIMCODE_VERSION="$version" -DIMCODE_MANIFEST_URL="${IMCODE_MANIFEST_URL:-}" \
+    -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" # the c++ runtime inside: older distros have an older one
 cmake --build build-release --target imcode
 
 # linuxdeploy bundles the libraries; the type2 runtime runs with fuse2, fuse3 or none
