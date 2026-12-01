@@ -55,10 +55,13 @@ namespace Remote {
                "{ echo 'imcode: could not install bun here (it needs curl and unzip)' >&2; exit 127; }; fi; ";
     }
 
-    std::string agentCommand(const AcpAgentDef& def, const std::string& dir) {
+    std::string agentCommand(const AcpAgentDef& def, const std::string& dir, const std::vector<std::string>& extraArgs) {
         trace::Span traced_("remote.agent-command", def.id + " " + dir, 0);
         std::string args;
         for (const auto& arg : def.runArgs) {
+            args += " " + quote(arg);
+        }
+        for (const auto& arg : extraArgs) {
             args += " " + quote(arg);
         }
         std::string run;

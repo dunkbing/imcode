@@ -47,6 +47,32 @@ int main(int argc, char** argv) {
         std::printf("FAILED: send now, items=%zu\n", u.items.size());
         return 1;
     }
+    // an agent that takes steering: send now injects into the running turn, no stop, one turn end
+    setenv("ECHO_STEERING", "1", 1);
+    Thread sv(".", "claude-code");
+    sv.send("a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f g h i j k l m n o p q r s t u v w x y z");
+    const auto waitV = [&](auto done) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!done() && std::chrono::steady_clock::now() < until) {
+            sv.poll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    };
+    waitV([&] { return sv.items.size() >= 2; });
+    sv.send("steer me");
+    sv.sendNow(0);
+    waitV([&] { return !sv.busy() && sv.queue.empty(); });
+    sv.poll();
+    unsetenv("ECHO_STEERING");
+    const bool steered = sv.items.size() == 4 && sv.items[1].text.size() < 100 && sv.items[2].kind == Item::Kind::User &&
+                         sv.items[2].text == "steer me" && sv.items[3].text == "steer me ";
+    if (!steered) {
+        std::printf("FAILED: steering, items=%zu\n", sv.items.size());
+        for (const auto& i : sv.items) {
+            std::printf("  %d %.40s\n", static_cast<int>(i.kind), i.text.c_str());
+        }
+        return 1;
+    }
     // the core's part and this device's go to their own files, and load puts them back together
     {
         const auto dir = std::filesystem::temp_directory_path() / "imcode-store-split-test";
@@ -155,6 +181,21 @@ int main(int argc, char** argv) {
         std::filesystem::remove_all(cache);
         if (!first || !then) {
             std::printf("FAILED: remote cache first=%d then=%d items=%zu\n", first, then, r.items.size());
+            return 1;
+        }
+    }
+    { // identity is (host, session): two records of one session load as one, keeping the pin
+        const auto dir = std::filesystem::temp_directory_path() / "imcode-dedupe-test";
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        std::ofstream(dir / "state.json") << R"({"threads":[
+            {"cwd":"/p","agent":"claude-code","host":"","title":"mid","session":"s1","pinned":50,"updated":10},
+            {"cwd":"/p","agent":"claude-code","host":"","title":"mid","session":"s1","updated":99,"own":7},
+            {"cwd":"/p","agent":"claude-code","host":"m","title":"mid","session":"s1","updated":5}]})";
+        const Store::Data loaded = Store::load(dir);
+        std::filesystem::remove_all(dir);
+        if (loaded.threads.size() != 2 || loaded.threads[0]->pinnedAt != 50 || loaded.threads[0]->updatedAt != 99 || loaded.threads[0]->ownWriteAt != 7) {
+            std::printf("FAILED: dedupe on load, threads=%zu\n", loaded.threads.size());
             return 1;
         }
     }

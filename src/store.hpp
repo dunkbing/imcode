@@ -1,6 +1,7 @@
 #pragma once
 
 #include <map>
+#include <tuple>
 #include "thread.hpp"
 #include <filesystem>
 #include <memory>
@@ -42,7 +43,12 @@ namespace Store {
         std::map<std::string, std::map<std::string, std::string>> defaults;
         std::vector<std::string> machines; // ssh hosts added in Settings, besides those a project is on
         std::string machine; // the working machine: an ssh host, empty = this computer
+        bool allMachines = true; // the tree shows every machine (the pill says so); off: only the working one. a phone always shows one
+        // the sidebar tree: "m:<host>" and "p:<host>\n<folder>" of what is open ("m:" = this computer); "init" once seeded
+        std::vector<std::string> expanded;
         std::vector<std::string> importAsked; // hosts whose earlier sessions were offered once
+        // the files picked in the @ list, per "host\nfolder": path, times, and when last (what ranks first next time; 50 a folder)
+        std::map<std::string, std::vector<std::tuple<std::string, int, long long>>> picks;
         std::vector<Project> projects;
         std::vector<std::unique_ptr<Thread>> threads;
     };

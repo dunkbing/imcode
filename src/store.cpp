@@ -45,6 +45,8 @@ namespace Store {
                 out.filter = {root.value("filterHost", ""), root.value("filterCwd", "")};
             }
             take("filters", out.filters);
+            take("expanded", out.expanded);
+            take("picks", out.picks);
             take("lastAgent", out.lastAgent);
             if (!out.filter.cwd.empty() && !out.filters.contains(out.filter.host)) {
                 out.filters[out.filter.host] = out.filter.cwd; // from before the filter was kept per machine
@@ -64,6 +66,7 @@ namespace Store {
             }
             take("machines", out.machines);
             take("machine", out.machine);
+            take("allMachines", out.allMachines);
             take("importAsked", out.importAsked);
             take("defaults", out.defaults);
             if (const auto layout = root.value("layout", std::vector<float>{}); layout.size() == 4) {
@@ -80,6 +83,9 @@ namespace Store {
                 Thread::optionCache()[key] = acp::configOptionsFromJson(options); // before the threads: they start from it
             }
             for (const auto& row : root.value("threads", json::array())) {
+                if (row.value("title", "").empty() && (row.value("session", "").empty() || row.value("updated", 0LL) == 0)) {
+                    continue; // a draft nothing was sent in: not kept (the agent never saved its session)
+                }
                 auto thread = std::make_unique<Thread>(row.value("cwd", ""), row.value("agent", ""), row.value("host", ""));
                 thread->title = row.value("title", "");
                 thread->sessionId = row.value("session", "");
@@ -90,6 +96,22 @@ namespace Store {
                 thread->updatedAt = row.value("updated", 0LL);
                 thread->ownWriteAt = row.value("own", 0LL);
                 addProject({thread->host, thread->projectDir()}); // a thread is never without its folder
+                if (!thread->sessionId.empty()) { // identity is (host, session): a repeat folds into the first, keeping pin, title, flags, the later times
+                    const auto same = std::ranges::find_if(out.threads, [&](const auto& t) { return t->sessionId == thread->sessionId && t->host == thread->host; });
+                    if (same != out.threads.end()) {
+                        Thread& kept = **same;
+                        trace::event("thread.dedupe", std::format("kept={} dropped={} session={} reason=load", kept.title, thread->title, thread->sessionId));
+                        kept.pinnedAt = std::max(kept.pinnedAt, thread->pinnedAt);
+                        kept.updatedAt = std::max(kept.updatedAt, thread->updatedAt);
+                        kept.ownWriteAt = std::max(kept.ownWriteAt, thread->ownWriteAt);
+                        kept.renamed = kept.renamed || thread->renamed;
+                        kept.archived = kept.archived && thread->archived;
+                        if (kept.title.empty()) {
+                            kept.title = thread->title;
+                        }
+                        continue;
+                    }
+                }
                 out.threads.push_back(std::move(thread));
             }
         }
@@ -118,6 +140,9 @@ namespace Store {
         }
         json threads = json::array();
         for (const auto& t : data.threads) {
+            if (t->title.empty() && t->items.empty() && (t->sessionId.empty() || t->updatedAt == 0)) {
+                continue; // a draft: kept once something is sent
+            }
             threads.push_back({{"cwd", t->cwd},
                                {"agent", t->agentId},
                                {"host", t->host},
@@ -153,8 +178,11 @@ namespace Store {
                                                  {"filterHost", data.filter.host},
                                                  {"filterCwd", data.filter.cwd},
                                                  {"filters", data.filters},
+                                                 {"expanded", data.expanded},
+                                                 {"picks", data.picks},
                                                  {"lastAgent", data.lastAgent},
                                                  {"machine", data.machine},
+                                                 {"allMachines", data.allMachines},
                                                  {"theme", data.theme},
                                                  {"sidebarHidden", data.sidebarHidden},
                                                  {"notifyAnswer", data.notifyAnswer},

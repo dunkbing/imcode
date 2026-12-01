@@ -2,6 +2,7 @@
 
 #include "core_log.hpp"
 #include "store.hpp"
+#include <chrono>
 #include <deque>
 #include <map>
 #include <string>
@@ -31,6 +32,7 @@ public:
     // a client asked the core to stop (server.stop): the process saves and exits
     [[nodiscard]] bool stopRequested() const { return stop_; }
     [[nodiscard]] bool anyBusy() const;
+    void setExe(std::string exe) { exe_ = std::move(exe); } // the binary this core runs, told in hello (a window replaces an older one)
     [[nodiscard]] int busyCount() const;
 
     static constexpr size_t kQueueLimit = 2048; // lines per client; past it the client resubscribes
@@ -64,4 +66,7 @@ private:
     int nextThread_ = 1;
     bool changed_ = false;
     bool stop_ = false;
+    bool exitWhenIdle_ = false; // a window left while others were attached or a turn ran: the core goes when that is over
+    std::chrono::steady_clock::time_point idleSince_{};
+    std::string exe_;
 };

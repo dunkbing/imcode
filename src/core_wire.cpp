@@ -54,6 +54,7 @@ namespace CoreWire {
         set("choice", item.choice, !item.choice.empty());
         set("terminalSignIn", true, item.terminalSignIn);
         set("resumeChoice", true, item.resumeChoice);
+        set("details", item.details, !item.details.empty());
         set("loadEarlier", true, item.loadEarlier);
         if (!item.treeFrom.empty() || !item.treeTo.empty()) {
             j["turn"] = {{"from", item.treeFrom}, {"to", item.treeTo}, {"files", item.filesChanged},
@@ -97,6 +98,7 @@ namespace CoreWire {
         item.choice = j.value("choice", "");
         item.terminalSignIn = j.value("terminalSignIn", false);
         item.resumeChoice = j.value("resumeChoice", false);
+        item.details = j.value("details", "");
         item.loadEarlier = j.value("loadEarlier", false);
         if (j.contains("turn")) {
             item.treeFrom = j["turn"].value("from", "");

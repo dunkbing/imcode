@@ -19,7 +19,7 @@ namespace fs = std::filesystem;
 struct FolderWatch::State {
     std::mutex mutex;
     FolderChanges pending;
-    std::atomic<bool> stop{false}, live{false};
+    std::atomic<bool> stop{false}, live{false}, ended{false}; // ended: the reader is gone (the link dropped, no helper)
     std::function<void()> wake;
     std::unique_ptr<Watch> local;      // this machine, in process
     acp::Transport* channel = nullptr; // the helper's output, while the reader has it: closed to end the reader
@@ -209,7 +209,10 @@ FolderWatch::FolderWatch(std::string host, std::string cwd, std::function<void()
         return;
     }
     // a host can take seconds to connect: not waited for; the thread ends alone when the watch is dropped
-    std::thread([state = state_, host = std::move(host), cwd = std::move(cwd)] { read(state, host, cwd); }).detach();
+    std::thread([state = state_, host = std::move(host), cwd = std::move(cwd)] {
+        read(state, host, cwd);
+        state->ended = true;
+    }).detach();
 }
 
 FolderWatch::~FolderWatch() {
@@ -230,4 +233,8 @@ FolderChanges FolderWatch::take() {
     }
     const std::lock_guard lock(state_->mutex);
     return std::exchange(state_->pending, FolderChanges{});
+}
+
+bool FolderWatch::ended() const {
+    return state_->ended.load();
 }

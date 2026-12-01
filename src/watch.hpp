@@ -53,6 +53,7 @@ public:
     FolderWatch(const FolderWatch&) = delete;
     FolderWatch& operator=(const FolderWatch&) = delete;
     [[nodiscard]] bool live() const;
+    [[nodiscard]] bool ended() const; // a host's reader is gone: its link dropped or it could not start; the caller may start a new watch
     FolderChanges take();
     struct State; // the reader's; public for it
 

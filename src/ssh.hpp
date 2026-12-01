@@ -25,6 +25,8 @@ namespace Ssh {
     public:
         ~Session();
         [[nodiscard]] bool alive() const;
+        // the link is known to be gone (a probe got no answer): the next session() opens a new one
+        void markDead(const char* why);
         // absolute form of a path on the host ("." is the home folder)
         std::string realpath(const std::string& path, std::string& error);
         // names of the folders in path, sorted
@@ -41,6 +43,9 @@ namespace Ssh {
                                              std::string& error);
         // the login shell in a pty of that size, started in cwd (an absolute folder on the host)
         std::unique_ptr<Pty> shell(int cols, int rows, const std::string& cwd, std::string& error);
+        // a port on this machine (the same number when free) that reaches remotePort on the host;
+        // repeat calls share it. 0 with the reason in error
+        int forward(int remotePort, std::string& error);
         struct Impl;
         std::unique_ptr<Impl> impl;
     };
@@ -55,7 +60,10 @@ namespace Ssh {
     bool connected(const std::string& host);
     // tests the connection with a round trip and, when it went away, opens a new one. blocks;
     // false with the reason in error when the host cannot be reached
-    bool check(const std::string& host, std::string& error);
+    // probeMs: how long the round trip on a held connection may take before it counts as dead (a laptop that slept)
+    bool check(const std::string& host, std::string& error, int probeMs = 15000);
+    // forgets the connection to host: the next session() opens a new one. what runs on the old one is left alone
+    void drop(const std::string& host);
 
     // what was typed for a host, as session() takes it: "ssh -p 2222 me@box" (a command
     // copied from a terminal) becomes "me@box:2222". other options are dropped

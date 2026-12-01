@@ -16,6 +16,8 @@
 #include <libssh2_sftp.h>
 #include <map>
 #include <mutex>
+#include <future>
+#include <thread>
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -24,6 +26,7 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <netdb.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -76,9 +79,24 @@ namespace {
     }
 #endif
     constexpr Socket kNoSocket = static_cast<Socket>(LIBSSH2_INVALID_SOCKET);
+#ifdef MSG_NOSIGNAL
+    constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+    constexpr int kSendFlags = 0;
+#endif
 } // namespace
 
 namespace Ssh {
+
+    // a local port that reaches a port on the host: its accept loop and the connections it pumps
+    struct Forward {
+        Socket listen = kNoSocket;
+        int port = 0, remotePort = 0;
+        std::atomic<bool> stop{false};
+        std::atomic<int> active{0};
+        std::thread acceptor;
+        ~Forward();
+    };
 
     struct Session::Impl {
         Socket sock = kNoSocket;
@@ -86,7 +104,16 @@ namespace Ssh {
         LIBSSH2_SFTP* sftp = nullptr;
         std::mutex mutex; // libssh2 allows one thread in a session at a time
         std::atomic<bool> dead{false};
+        std::string host;
+        std::atomic<long long> lastRxMs{0}; // when bytes last came in: a link that goes quiet for long is dead (keepalive replies come every few seconds)
+        void die(const char* why) {
+            if (!dead.exchange(true)) {
+                trace::warn("ssh.dead", host + " " + why);
+            }
+        }
         std::string secret; // keyboard-interactive reads it through the session's abstract
+        std::mutex forwardMutex;
+        std::map<int, std::unique_ptr<Forward>> forwards;
     };
 
     namespace {
@@ -118,6 +145,25 @@ namespace Ssh {
         template <class T> bool again(LIBSSH2_SESSION* session, T* made) {
             return !made && libssh2_session_last_errno(session) == LIBSSH2_ERROR_EAGAIN;
         }
+
+        long long nowMs() {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
+        // nothing came in for this long although keepalives ask for an answer every 15 s: the link is gone, whatever tcp still believes
+        bool silent(const Session::Impl& i) {
+            const long long last = i.lastRxMs;
+            return last > 0 && nowMs() - last > 45'000;
+        }
+#ifndef _WIN32
+        // libssh2's own recv, noting when bytes arrive. the error comes back as -errno, as libssh2 expects
+        ssize_t recvNoted(libssh2_socket_t sock, void* buf, size_t len, int flags, void** abstract) {
+            const ssize_t n = ::recv(sock, buf, len, flags);
+            if (n > 0) {
+                static_cast<Session::Impl*>(*abstract)->lastRxMs = nowMs();
+            }
+            return n < 0 ? -errno : n;
+        }
+#endif
 
         void waitSocket(Socket sock) {
             // short: another thread may have read the packet this one waits for
@@ -260,7 +306,7 @@ namespace Ssh {
         void answerWithSecret(const char*, int, const char*, int, int numPrompts,
                               const LIBSSH2_USERAUTH_KBDINT_PROMPT*,
                               LIBSSH2_USERAUTH_KBDINT_RESPONSE* responses, void** abstract) {
-            const auto* secret = static_cast<const std::string*>(*abstract);
+            const std::string* secret = &static_cast<const Session::Impl*>(*abstract)->secret;
             for (int i = 0; i < numPrompts; ++i) {
                 responses[i].text = strdup(secret->c_str());
                 responses[i].length = static_cast<unsigned int>(secret->size());
@@ -417,11 +463,18 @@ namespace Ssh {
             out->impl = std::make_unique<Session::Impl>();
             Session::Impl& i = *out->impl;
             i.secret = secret;
+            i.host = name;
+            i.lastRxMs = nowMs();
             i.sock = connectTo(t.host, t.port, error.message);
             if (i.sock == kNoSocket) {
                 return nullptr;
             }
-            i.session = libssh2_session_init_ex(nullptr, nullptr, nullptr, &i.secret);
+            i.session = libssh2_session_init_ex(nullptr, nullptr, nullptr, &i);
+#ifndef _WIN32
+            if (i.session) {
+                libssh2_session_callback_set2(i.session, LIBSSH2_CALLBACK_RECV, reinterpret_cast<libssh2_cb_generic*>(&recvNoted));
+            }
+#endif
             if (!i.session) {
                 error.message = "Could not start an ssh session";
                 return nullptr;
@@ -439,7 +492,7 @@ namespace Ssh {
                 return nullptr;
             }
             libssh2_session_set_blocking(i.session, 0);
-            libssh2_keepalive_config(i.session, 1, 30);
+            libssh2_keepalive_config(i.session, 1, 15);
             return out;
         }
 
@@ -487,7 +540,7 @@ namespace Ssh {
                     }
                     const bool failed = (n < 0 && n != LIBSSH2_ERROR_EAGAIN);
                     if (failed && n != LIBSSH2_ERROR_CHANNEL_CLOSED) {
-                        i.dead = true; // the connection itself went away
+                        i.die("read failed"); // the connection itself went away
                     }
                     if (n > 0 || e > 0) {
                         continue;
@@ -497,6 +550,9 @@ namespace Ssh {
                         continue; // one more pass: a complete line may still be buffered
                     }
                     waitSocket(i.sock);
+                    if (silent(i)) {
+                        i.die("no data for 45 s");
+                    }
                 }
             }
 
@@ -577,8 +633,11 @@ namespace Ssh {
                         return n;
                     }
                     if (n < 0 && n != LIBSSH2_ERROR_EAGAIN) {
-                        if (n != LIBSSH2_ERROR_CHANNEL_CLOSED) {
-                            i.dead = true; // the connection itself went away
+                        // only the link itself failing marks the session dead: one channel ending (closed, eof sent,
+                        // a request failed) is that shell's business, and must not take the others down
+                        if (n == LIBSSH2_ERROR_SOCKET_DISCONNECT || n == LIBSSH2_ERROR_SOCKET_RECV ||
+                            n == LIBSSH2_ERROR_SOCKET_SEND || n == LIBSSH2_ERROR_SOCKET_TIMEOUT) {
+                            i.die("read failed"); // the connection itself went away
                         }
                         return n;
                     }
@@ -586,6 +645,9 @@ namespace Ssh {
                         return 0;
                     }
                     waitSocket(i.sock);
+                    if (silent(i)) {
+                        i.die("no data for 45 s");
+                    }
                 }
                 return 0;
             }
@@ -638,19 +700,147 @@ namespace Ssh {
         std::map<std::string, std::shared_ptr<std::mutex>> connecting; // one connect per host at a time
     } // namespace
 
+    Forward::~Forward() {
+        stop = true;
+        if (acceptor.joinable()) {
+            acceptor.join();
+        }
+        while (active > 0) { // the pumps see `stop` within a poll
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (listen != kNoSocket) {
+            closeSocket(listen);
+        }
+    }
+
+    namespace {
+        // one browser connection: bytes between the client and a direct-tcpip channel to the host's port
+        void pumpForward(Session::Impl& i, Forward& f, Socket client) {
+            LIBSSH2_CHANNEL* channel = retry(i, [&] {
+                return libssh2_channel_direct_tcpip_ex(i.session, "127.0.0.1", f.remotePort, "127.0.0.1", 0);
+            });
+            if (channel) {
+                char buf[16384];
+                bool open = true;
+                while (open && !f.stop && !i.dead) {
+                    bool idle = true;
+                    if (pollSocket(client, POLLIN, 0) > 0) {
+                        const auto n = ::recv(client, buf, sizeof(buf), 0);
+                        open = n > 0;
+                        for (long sent = 0; open && sent < n; idle = false) {
+                            const long w = retry(i, [&] {
+                                return static_cast<long>(libssh2_channel_write(channel, buf + sent, static_cast<size_t>(n - sent)));
+                            });
+                            open = w > 0;
+                            sent += std::max(w, 0L);
+                        }
+                    }
+                    long got = 0;
+                    bool eof = false;
+                    {
+                        std::lock_guard lock(i.mutex);
+                        got = libssh2_channel_read(channel, buf, sizeof(buf));
+                        eof = libssh2_channel_eof(channel) != 0;
+                    }
+                    if (got > 0) {
+                        idle = false;
+                        for (long sent = 0; open && sent < got;) {
+                            if (f.stop || pollSocket(client, POLLOUT, 100) <= 0) {
+                                open = !f.stop;
+                                continue;
+                            }
+                            const auto w = ::send(client, buf + sent, static_cast<size_t>(got - sent), kSendFlags);
+                            open = w > 0;
+                            sent += std::max<long>(static_cast<long>(w), 0);
+                        }
+                    } else if ((got < 0 && got != LIBSSH2_ERROR_EAGAIN) || eof) {
+                        open = false;
+                    }
+                    if (idle && open) {
+                        pollSocket(client, POLLIN, 20); // shortcut: output from the host waits up to 20 ms
+                    }
+                }
+                retry(i, [&] { return static_cast<long>(libssh2_channel_close(channel)); }, 2000);
+                retry(i, [&] { return static_cast<long>(libssh2_channel_free(channel)); }, 2000);
+            }
+            closeSocket(client);
+        }
+    } // namespace
+
+    int Session::forward(int remotePort, std::string& error) {
+        std::lock_guard lock(impl->forwardMutex);
+        if (const auto at = impl->forwards.find(remotePort); at != impl->forwards.end() && !impl->dead) {
+            return at->second->port;
+        }
+        auto f = std::make_unique<Forward>();
+        f->remotePort = remotePort;
+        f->listen = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        // the same number here when it is free: a link keeps working as written
+        bool bound = false;
+        for (const int want : {remotePort, 0}) {
+            addr.sin_port = htons(static_cast<uint16_t>(want));
+            bound = f->listen != kNoSocket && ::bind(f->listen, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
+            if (bound) {
+                break;
+            }
+        }
+        socklen_t len = sizeof(addr);
+        if (!bound || ::listen(f->listen, 16) != 0 ||
+            ::getsockname(f->listen, reinterpret_cast<sockaddr*>(&addr), &len) != 0) {
+            error = "Could not listen on a local port";
+            return 0;
+        }
+        f->port = ntohs(addr.sin_port);
+        Impl& i = *impl;
+        Forward& ref = *f;
+        f->acceptor = std::thread([&i, &ref] {
+            while (!ref.stop && !i.dead) {
+                if (pollSocket(ref.listen, POLLIN, 200) <= 0) {
+                    continue;
+                }
+                const Socket client = ::accept(ref.listen, nullptr, nullptr);
+                if (client == kNoSocket) {
+                    continue;
+                }
+                ++ref.active;
+                std::thread([&i, &ref, client] {
+                    pumpForward(i, ref, client);
+                    --ref.active;
+                }).detach();
+            }
+        });
+        const int port = f->port;
+        impl->forwards[remotePort] = std::move(f);
+        return port;
+    }
+
     Session::~Session() {
+        if (impl) {
+            impl->forwards.clear(); // their threads use the session
+        }
         if (impl && impl->session) {
-            libssh2_session_set_blocking(impl->session, 1);
+            // a link that is gone must not make whoever drops the session wait on its timeouts
+            const bool dead = impl->dead;
+            libssh2_session_set_blocking(impl->session, dead ? 0 : 1);
             libssh2_session_set_timeout(impl->session, 2000);
-            if (impl->sftp) {
+            if (impl->sftp && !dead) {
                 libssh2_sftp_shutdown(impl->sftp);
             }
-            libssh2_session_disconnect(impl->session, "bye");
+            if (!dead) {
+                libssh2_session_disconnect(impl->session, "bye");
+            }
             libssh2_session_free(impl->session);
         }
         if (impl && impl->sock != kNoSocket) {
             closeSocket(impl->sock);
         }
+    }
+
+    void Session::markDead(const char* why) {
+        impl->die(why);
     }
 
     bool Session::alive() const {
@@ -797,7 +987,7 @@ namespace Ssh {
         if (!channel) {
             std::lock_guard lock(impl->mutex);
             error = "Could not open an ssh channel: " + lastError(impl->session);
-            impl->dead = true;
+            impl->die("channel open failed");
             return nullptr;
         }
         const long rc = retry(*impl, [&] {
@@ -818,7 +1008,7 @@ namespace Ssh {
         if (!channel) {
             std::lock_guard lock(impl->mutex);
             error = "Could not open an ssh channel: " + lastError(impl->session);
-            impl->dead = true;
+            impl->die("channel open failed");
             return nullptr;
         }
         std::string dir = "'";
@@ -842,6 +1032,8 @@ namespace Ssh {
         }
         return std::make_unique<ChannelPty>(shared_from_this(), channel);
     }
+
+    void retire(std::shared_ptr<Session> old);
 
     std::shared_ptr<Session> session(const std::string& host, const std::string& secret,
                                      Error& error) {
@@ -875,13 +1067,15 @@ namespace Ssh {
             useSecret = Keychain::read(keychain, host);
             fromKeychain = !useSecret.empty();
         }
+        std::shared_ptr<Session> old;
         auto made = connect(host, useSecret, error);
         if (made) {
             {
                 std::lock_guard lock(cacheMutex);
-                cache[host] = made;
+                old = std::exchange(cache[host], made);
                 secrets[host] = useSecret;
             }
+            retire(std::move(old)); // its teardown can wait on a dead socket: not under the lock, not on the caller's thread
             if (!secret.empty()) { // typed and it worked: kept for the next launch. outside the lock: the keychain can wait on a prompt, and the ui polls connected()
                 Keychain::write(keychain, host, secret);
             }
@@ -931,7 +1125,26 @@ namespace Ssh {
         return it != cache.end() && it->second->alive();
     }
 
-    bool check(const std::string& host, std::string& error) {
+    // the last reference to a session closes it, and that can wait on a dead socket: off the caller's thread
+    void retire(std::shared_ptr<Session> old) {
+        if (old) {
+            std::thread([old = std::move(old)]() mutable { old.reset(); }).detach();
+        }
+    }
+
+    void drop(const std::string& host) {
+        std::shared_ptr<Session> old;
+        {
+            std::lock_guard lock(cacheMutex);
+            if (const auto it = cache.find(host); it != cache.end()) {
+                old = std::move(it->second);
+                cache.erase(it);
+            }
+        }
+        retire(std::move(old));
+    }
+
+    bool check(const std::string& host, std::string& error, int probeMs) {
         std::shared_ptr<Session> held;
         {
             std::lock_guard lock(cacheMutex);
@@ -939,10 +1152,19 @@ namespace Ssh {
                 held = it->second;
             }
         }
-        // a channel round trip: a connection the network dropped fails here and is marked dead
+        // a channel round trip: a connection the network dropped fails here and is marked dead. a link that
+        // went away quietly (the laptop slept) never answers: after probeMs it counts as dead
         if (held && held->alive()) {
-            std::string failed;
-            held->exec("true", nullptr, failed);
+            auto answered = std::make_shared<std::promise<void>>();
+            auto waiting = answered->get_future();
+            std::thread([held, answered] {
+                std::string failed;
+                held->exec("true", nullptr, failed);
+                answered->set_value();
+            }).detach();
+            if (waiting.wait_for(std::chrono::milliseconds(probeMs)) != std::future_status::ready) {
+                held->markDead("no answer to the probe");
+            }
         }
         Error sshError;
         const bool ok = session(host, "", sshError) != nullptr;

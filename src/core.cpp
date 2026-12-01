@@ -1,7 +1,9 @@
 #include "core.hpp"
 #include "core_wire.hpp"
+#include "trace.hpp"
 #include <algorithm>
 #include <chrono>
+#include <format>
 #include <functional>
 
 using json = nlohmann::json;
@@ -121,6 +123,16 @@ void Core::emit(const std::string& id, const std::string& type, json data) {
 }
 
 void Core::poll() {
+    if (exitWhenIdle_) {
+        if (!clients_.empty() || anyBusy()) {
+            idleSince_ = {};
+        } else if (idleSince_ == std::chrono::steady_clock::time_point{}) {
+            idleSince_ = std::chrono::steady_clock::now();
+        } else if (std::chrono::steady_clock::now() - idleSince_ > std::chrono::seconds(30)) {
+            trace::event("core.stop", "reason=idle-after-clients-left");
+            stop_ = true;
+        }
+    }
     for (auto& t : data_.threads) {
         if (!ids_.contains(t.get())) {
             registerThread(*t);
@@ -222,12 +234,15 @@ json Core::snapshotOf(const std::string& id, const Thread& t, const json* resume
 }
 
 json Core::call(Client& client, const std::string& method, const json& params) {
+    if (!params.is_object()) { // a call with no params (null) reads as none, not a crash
+        return call(client, method, json::object());
+    }
     if (method == "hello") {
         const int lo = params.value("min", kGeneration), hi = params.value("max", kGeneration);
         if (lo > kGeneration || hi < kGeneration) {
             throw CoreError{"unsupported_generation", "this core speaks generation " + std::to_string(kGeneration)};
         }
-        return {{"generation", kGeneration}, {"instance", log_.instance()}, {"features", json::array({"resume", "request-id"})}};
+        return {{"generation", kGeneration}, {"instance", log_.instance()}, {"features", json::array({"resume", "request-id"})}, {"exe", exe_}};
     }
     if (method == "subscribe") {
         const json* resume = params.contains("resume") && params.value("instance", "") == log_.instance() ? &params["resume"] : nullptr;
@@ -248,6 +263,18 @@ json Core::call(Client& client, const std::string& method, const json& params) {
         const std::string cwd = params.value("cwd", ""), agent = params.value("agent", "");
         if (cwd.empty() || agent.empty()) {
             throw CoreError{"invalid", "cwd and agent are needed"};
+        }
+        // identity is (host, session): a second create for a session the core already holds (two clients importing the same history,
+        // an import racing its own echo) is answered with the existing thread
+        if (const std::string session = params.value("session", ""); !session.empty()) {
+            const std::string host = params.value("host", "");
+            for (auto& have : data_.threads) {
+                if (have->sessionId == session && have->host == host && ids_.contains(have.get())) {
+                    const std::string existing = ids_[have.get()];
+                    trace::event("thread.dedupe", std::format("kept={} dropped=new session={} reason=create", existing, session));
+                    return {{"thread", existing}, {"seq", log_.seq(existing)}, {"record", shown_[existing].record}};
+                }
+            }
         }
         auto t = std::make_unique<Thread>(cwd, agent, params.value("host", ""));
         t->root = params.value("root", "");
@@ -296,13 +323,20 @@ json Core::call(Client& client, const std::string& method, const json& params) {
         return json::object();
     }
     if (method == "server.stop") {
+        // a window quitting asks "if idle": another window attached, or a turn running, keeps the core (and its agents)
+        // up, and it leaves by itself once the last client is gone and the turns are over
+        if (params.value("ifIdle", false) && (clients_.size() > 1 || anyBusy())) {
+            exitWhenIdle_ = true;
+            trace::event("core.stop-deferred", std::format("clients={} busy={}", clients_.size(), busyCount()));
+            return {{"stopped", false}};
+        }
         stop_ = true;
-        return json::object();
+        return {{"stopped", true}};
     }
     Thread& t = need(params);
     if (method == "thread.remove") {
         const std::string id = params.value("thread", "");
-        t.cancel();
+        t.cancel("thread-remove");
         emit(id, "removed", json::object());
         log_.forget(id);
         shown_.erase(id);
@@ -345,7 +379,7 @@ json Core::call(Client& client, const std::string& method, const json& params) {
     } else if (method == "thread.send") {
         t.send(params.value("text", ""), params.value("files", std::vector<std::string>{}));
     } else if (method == "thread.cancel") {
-        t.cancel();
+        t.cancel("window-call");
     } else if (method == "thread.wake") {
         t.wake();
     } else if (method == "thread.retryResume") {
