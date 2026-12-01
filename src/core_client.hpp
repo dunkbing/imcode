@@ -24,8 +24,10 @@ public:
         pending_.clear();
     }
     [[nodiscard]] bool ready() const { return ready_; }
+    [[nodiscard]] const std::string& coreExe() const { return exe_; } // the binary the core runs, from its hello
     void call(const std::string& thread, const std::string& method, nlohmann::json params) override;
     void request(const std::string& method, nlohmann::json params, Done done = {});
+    void setHost(std::string host) { host_ = std::move(host); } // a core on that machine: its threads are that host's here
     // a new thread on the core; `done` gets it once it is in the list
     void create(nlohmann::json params, std::function<void(Thread&)> done);
     [[nodiscard]] Thread* find(const std::string& id) const;
@@ -40,13 +42,16 @@ private:
     void applyEvent(const std::string& id, uint64_t seq, const std::string& type, const nlohmann::json& data);
     Thread& ensure(const std::string& id, const nlohmann::json& record);
     void applyState(const nlohmann::json& state);
+    void dedupe(Thread& t);
 
     Store::Data& data_;
     Send send_;
     bool ready_ = false;
     int nextId_ = 1;
     long long nextRequest_ = 1;
+    std::string host_;
     std::string instance_;
+    std::string exe_;
     std::map<std::string, uint64_t> seq_;
     std::map<std::string, Thread*> byId_;
     std::map<int, Done> pending_;

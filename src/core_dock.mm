@@ -5,27 +5,47 @@
 
 static std::filesystem::path gDir;
 
-@interface CoreDockDelegate : NSObject <NSApplicationDelegate>
+@interface CoreDockDelegate : NSObject <NSApplicationDelegate, NSMenuDelegate>
+@property(strong) NSStatusItem* item;
+@property(strong) NSMenuItem* head;
 @end
 
 @implementation CoreDockDelegate
-- (NSMenu*)applicationDockMenu:(NSApplication*)app {
+- (void)installItem:(NSData*)icon {
+    self.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+    NSImage* image = icon.length ? [[NSImage alloc] initWithData:icon] : nil;
+    if (image) {
+        [image setTemplate:YES]; // drawn from the alpha, like the app's own tray
+        image.size = NSMakeSize(18, 18);
+        self.item.button.image = image;
+    } else {
+        self.item.button.title = @"ImCode";
+    }
     NSMenu* menu = [[NSMenu alloc] init];
-    NSMenuItem* head = [menu addItemWithTitle:@"Running in Background" action:nil keyEquivalent:@""];
-    head.enabled = NO;
+    menu.delegate = self;
+    self.head = [menu addItemWithTitle:@"Running in Background" action:nil keyEquivalent:@""];
+    self.head.enabled = NO;
     [menu addItem:[NSMenuItem separatorItem]];
     NSMenuItem* open = [menu addItemWithTitle:@"Open ImCode" action:@selector(openWindow:) keyEquivalent:@""];
     open.target = self;
-    NSMenuItem* stop = [menu addItemWithTitle:@"Stop Running in Background" action:@selector(stopCore:) keyEquivalent:@""];
+    NSMenuItem* stop = [menu addItemWithTitle:@"Quit ImCode" action:@selector(stopCore:) keyEquivalent:@""];
     stop.target = self;
-    return menu;
+    self.item.menu = menu;
+    self.item.visible = CoreServer::clients() == 0;
+}
+- (void)menuNeedsUpdate:(NSMenu*)menu {
+    const int working = CoreServer::working();
+    self.head.title = working > 0 ? [NSString stringWithFormat:@"Running in Background, %d thread%s working", working, working == 1 ? "" : "s"] : @"Running in Background";
+}
+// shown only while no window is attached: with one, the app's own tray (when kept running) is the only icon
+- (void)refresh {
+    const bool want = CoreServer::clients() == 0;
+    if (self.item.visible != want) {
+        self.item.visible = want;
+    }
 }
 - (void)openWindow:(id)sender {
     CoreServer::launchWindow(gDir);
-}
-- (BOOL)applicationShouldHandleReopen:(NSApplication*)app hasVisibleWindows:(BOOL)visible {
-    CoreServer::launchWindow(gDir); // a click on the tile opens the window
-    return NO;
 }
 - (void)stopCore:(id)sender {
     const int working = CoreServer::working();
@@ -33,6 +53,7 @@ static std::filesystem::path gDir;
         CoreServer::requestStop();
         return;
     }
+    [NSApp activateIgnoringOtherApps:YES]; // an accessory app is not frontmost: the alert would hide
     NSAlert* alert = [[NSAlert alloc] init];
     alert.messageText = @"Stop running in the background?";
     alert.informativeText = [NSString stringWithFormat:@"%d thread%s still working. Stopping ends %s.", working, working == 1 ? " is" : "s are", working == 1 ? "it" : "them"];
@@ -49,7 +70,7 @@ static std::filesystem::path gDir;
 @end
 
 namespace CoreDock {
-    int run(const std::filesystem::path& dir) {
+    int run(const std::filesystem::path& dir, const uint8_t* icon, size_t iconSize) {
         gDir = dir;
         @autoreleasepool {
             NSApplication* app = [NSApplication sharedApplication];
@@ -61,13 +82,8 @@ namespace CoreDock {
                 const int rc = CoreServer::run(dir);
                 std::exit(rc);
             }).detach();
-            // the tile shows while no window is attached
-            [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer*) {
-                const NSApplicationActivationPolicy want = CoreServer::clients() > 0 ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular;
-                if (NSApp.activationPolicy != want) {
-                    [NSApp setActivationPolicy:want];
-                }
-            }];
+            [delegate installItem:icon ? [NSData dataWithBytes:icon length:iconSize] : nil];
+            [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer*) { [delegate refresh]; }]; // item only while no window is attached
             [app run];
         }
         return 0;

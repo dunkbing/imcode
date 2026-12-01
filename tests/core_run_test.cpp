@@ -173,6 +173,40 @@ int main(int argc, char** argv) {
     settle();
     CHECK(removed == 1 && win.threads.size() == 2 && data.threads.size() == 2);
 
+    // a machine's core lists a session the local core already holds for that host: the window shows it once
+    const std::string dupId = rpc(core, a, "thread.create", {{"cwd", "/home/u/p"}, {"agent", "codex"}, {"host", "u@m"}, {"session", "dup1"}, {"title", "hello"}})["result"]["thread"];
+    rpc(core, a, "thread.pin", {{"thread", dupId}});
+    settle();
+    CHECK(win.threads.size() == 3 && data.threads.size() == 3);
+    Store::Data machineData;
+    auto machineThread = std::make_unique<Thread>("/home/u/p", "codex");
+    machineThread->title = "hello";
+    machineThread->sessionId = "dup1";
+    machineData.threads.push_back(std::move(machineThread));
+    Core machineCore(machineData, "inst2");
+    const auto mc = machineCore.connect();
+    CoreClient machine(win, [&](const std::string& line) {
+        const std::string reply = machineCore.handle(mc, line);
+        if (!reply.empty()) {
+            machine.feed(reply);
+        }
+    });
+    machine.setHost("u@m");
+    machine.start();
+    auto settleBoth = [&] {
+        settle();
+        machineCore.poll();
+        for (const auto& l : machineCore.drain(mc)) {
+            machine.feed(l);
+        }
+    };
+    for (int i = 0; i < 3; ++i) {
+        settleBoth();
+    }
+    CHECK(win.threads.size() == 3 && data.threads.size() == 2); // the local core dropped its copy, the machine's row is the one left
+    CHECK(std::ranges::count_if(win.threads, [](const auto& t) { return t->sessionId == "dup1"; }) == 1);
+    CHECK(std::ranges::any_of(win.threads, [](const auto& t) { return t->sessionId == "dup1" && t->host == "u@m" && t->pinnedAt > 0; }));
+
     // a stop is asked for, not done: the process saves and leaves
     CHECK(!core.stopRequested());
     CHECK(rpc(core, a, "server.stop")["result"].is_object() && core.stopRequested());

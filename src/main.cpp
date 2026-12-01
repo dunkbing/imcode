@@ -12,7 +12,11 @@
 #include "trace.hpp"
 
 #include "code_colors.hpp"
+#include "imshell/text_input.hpp"
 #include "imshell/markdown.hpp"
+namespace RichMd {
+extern void (*TableLog)(const char*); // imgui_rich_md: told of a squeezed table column
+}
 #include "notify.hpp"
 #include "imgui_internal.h"
 #include "imshell/alert.hpp"
@@ -212,19 +216,30 @@ bool App::closeRequested() {
 }
 
 
-// Close Background: the core saves and exits, and so does this window. caller holds hostMutex
 // the window is closing for good: a core that is not kept goes with it
+// a core on a machine is not this window's: it keeps the sessions there running (Close Background stops it)
 void App::endCoreIfNotKept() {
     if (client && client->ready() && !data.keepWorking) {
+        client->request("server.stop", {{"ifIdle", true}});
+    }
+}
+
+// every core this window is attached to saves and exits
+void App::stopCores() {
+    for (auto& remote : remotes) {
+        if (remote->ready()) {
+            remote->client().request("server.stop", {});
+        }
+    }
+    if (client && client->ready()) {
         client->request("server.stop", {});
     }
 }
 
+// Close Background: the cores save and exit, and so does this window. caller holds hostMutex
 void App::closeBackground() {
     const auto stop = [this] {
-        if (client && client->ready()) {
-            client->request("server.stop", {});
-        }
+        stopCores();
         imshell::Quit();
     };
     const auto working = std::ranges::count_if(data.threads, [](const auto& t) { return t->busy(); });
@@ -271,6 +286,10 @@ void App::applyTray() {
 void App::setup() {
     static const ImWchar iconRanges[] = {ICON_MIN_FA, ICON_MAX_16_FA, 0};
     const float textSize = TARGET_OS_IPHONE ? 16.5f : 15.0f; // a little larger on a phone held at arm's length
+    if (const EmbeddedFont* thai = findEmbeddedFont("NotoSansThai-Regular")) {
+        imshell::SetEmbeddedThaiFont(thai->data, thai->size); // used only when the system has no Thai font
+    }
+    RichMd::TableLog = [](const char* s) { trace::line(s); }; // a squeezed markdown column, to find what shrinks it
     const EmbeddedFont* text = findEmbeddedFont("JetBrainsMono-Medium");
     const EmbeddedFont* icons = findEmbeddedFont("fa-solid-900");
     ImFont* base = nullptr;
@@ -291,6 +310,12 @@ void App::setup() {
         const EmbeddedFont* font = findEmbeddedFont(name);
         return font ? imshell::Markdown::Font{font->data, font->size} : imshell::Markdown::Font{};
     };
+    {
+        const std::string thaiFile = imshell::SystemThaiFontPath();
+        trace::event("font.fallback", std::format("script=thai source={} file={}", thaiFile.empty() ? "embedded" : "system", thaiFile));
+    }
+    // the keyboard path of the window says what it does (compositions, focus, a return the input method took) in the trace
+    imshell::SetInputDiagnostics([](const char* what, const char* detail) { trace::event(what, detail); });
     imshell::Markdown::Configure({.regular = face("JetBrainsMono-Medium"),
                                   .bold = face("JetBrainsMono-Bold"),
                                   .italic = face("JetBrainsMono-MediumItalic"),
@@ -298,6 +323,9 @@ void App::setup() {
                                   .code = face("JetBrainsMono-Medium"),
                                   .highlighter = [](const std::string& language) {
                                       return codeColors(fenceLang(language));
+                                  },
+                                  .openLink = [this](const std::string& url) {
+                                      return followLink(url);
                                   },
                                   .copyIcon = ICON_FA_COPY,
                                   .copiedIcon = ICON_FA_CHECK});
@@ -368,12 +396,12 @@ void App::setup() {
             where = projectOn(data.machine);
         }
         if (where >= 0) {
-            // a long-lived core keeps the empty thread an earlier launch made: it is used again, not stacked
+            // the empty thread an earlier launch made (a long-lived core keeps it, the saved state too): used again, not stacked
             const Store::Project& at = data.projects[where];
-            const auto spare = client ? std::ranges::find_if(data.threads, [&](const auto& t) {
-                return !t->archived && t->sessionId.empty() && t->items.empty() && t->host == at.host && t->projectDir() == at.cwd &&
+            const auto spare = std::ranges::find_if(data.threads, [&](const auto& t) {
+                return !t->archived && t->title.empty() && t->sessionId.empty() && t->items.empty() && t->host == at.host && t->projectDir() == at.cwd &&
                        (agent.empty() || t->agentId == agent);
-            }) : data.threads.end();
+            });
             if (spare != data.threads.end()) {
                 select(static_cast<int>(spare - data.threads.begin()));
             } else {
@@ -590,6 +618,11 @@ void App::pushState() {
     }
 }
 
+RemoteCore* App::remoteFor(const std::string& host) const {
+    const auto it = std::ranges::find_if(remotes, [&](const auto& r) { return r->host() == host && r->ready(); });
+    return it == remotes.end() ? nullptr : it->get();
+}
+
 Thread* App::addThread(std::unique_ptr<Thread> t, std::function<void(Thread&)> then) {
     if (!client) {
         Thread* ref = t.get();
@@ -599,14 +632,20 @@ Thread* App::addThread(std::unique_ptr<Thread> t, std::function<void(Thread&)> t
         }
         return ref;
     }
-    client->create({{"cwd", t->cwd}, {"agent", t->agentId}, {"host", t->host}, {"root", t->root}, {"title", t->title},
-                    {"session", t->sessionId}, {"updated", t->updatedAt}, {"worktree", t->wantWorktree}, {"wanted", t->wanted}},
-                   std::move(then));
+    nlohmann::json params = {{"cwd", t->cwd}, {"agent", t->agentId}, {"host", t->host}, {"root", t->root}, {"title", t->title},
+                             {"session", t->sessionId}, {"updated", t->updatedAt}, {"worktree", t->wantWorktree}, {"wanted", t->wanted}};
+    if (RemoteCore* remote = remoteFor(t->host)) { // a machine with a core of its own runs the thread there, so it outlives the connection
+        params["host"] = "";                       // there it is local
+        remote->client().create(std::move(params), std::move(then));
+    } else {
+        client->create(std::move(params), std::move(then));
+    }
     return nullptr;
 }
 
 void App::forgetThread(Thread* t) {
-    terminals.erase(t);
+    closeTerminal(t, "thread-deleted");
+    views.erase(t);
     const auto at = std::ranges::find_if(data.threads, [&](const auto& owned) { return owned.get() == t; });
     if (at == data.threads.end()) {
         return;
@@ -638,7 +677,12 @@ std::vector<const AcpAgentDef*> App::agentsOn() const {
 
 void App::dropDraft() {
     if (current >= 0 && data.threads[current]->title.empty()) {
-        terminals.erase(data.threads[current].get());
+        if (data.threads[current]->mirrored()) { // the core removes it and says so: erasing it here would leave the core's events pointing at a freed thread
+            data.threads[current]->requestRemove();
+            return;
+        }
+        closeTerminal(data.threads[current].get(), "draft-dropped");
+        views.erase(data.threads[current].get());
         data.threads.erase(data.threads.begin() + current); // stops its agent
         current = -1;
         save();
@@ -646,6 +690,8 @@ void App::dropDraft() {
 }
 
 void App::select(int index) {
+    const int from = current;
+    const bool switched = index != current;
     if (index >= 0 && index < static_cast<int>(data.threads.size())) {
         const Thread& to = *data.threads[index];
         trace::event("select-thread", std::format("#{} agent={} items={} agent-running={} host={}", index, to.agentId,
@@ -653,6 +699,13 @@ void App::select(int index) {
     }
     if (index != current && current >= 0 && current < static_cast<int>(data.threads.size())) {
         data.threads[current]->leftAt = ++leaveCount_;
+        terminalShown[data.threads[current].get()] = terminalOpen;
+        ViewState& left = views[data.threads[current].get()];
+        left.draft = input;
+        left.attachments = attachments;
+        left.caret = picker.caret;
+        left.selA = picker.selA;
+        left.selB = picker.selB;
         // the last few idle agents stay running: opening one again is instant, not a new process
         // replaying the whole conversation. older ones are freed (a process each, and the
         // conversation is then free for the agent's cli)
@@ -682,12 +735,31 @@ void App::select(int index) {
         }
     }
     current = index;
+    terminalOpen = index >= 0 && terminalShown[data.threads[index].get()]; // a thread without a terminal shows no panel
     sidebarOpen = false;
     shownRevision = -3;
     focusInput = true;
+    if (switched && index >= 0) {
+        // this thread's draft and place, as they were left
+        const Thread* to = data.threads[index].get();
+        const auto seen = views.find(to);
+        const ViewState v = seen == views.end() ? ViewState{} : seen->second;
+        picker.replace = v.draft;
+        picker.setCaret = std::array<int, 3>{v.caret, v.selA, v.selB};
+        attachments = v.attachments;
+        const bool restoring = seen != views.end() && !v.atBottom;
+        if (restoring) {
+            restoreScroll = v.scrollY;
+            shownRevision = 0; // not to the newest
+        }
+        trace::event("thread.switch", std::format("from={} to={} restored_scroll={} cached={}", from, index,
+                                                    restoring ? std::to_string(static_cast<int>(v.scrollY)) : "bottom", !to->items.empty()));
+    }
     if (index >= 0) {
         Thread& t = *data.threads[index];
         project = addProject(t.host, t.projectDir());
+        setExpanded("m:" + t.host, true); // the tree shows where it is
+        setExpanded("p:" + t.host + "\n" + t.projectDir(), true);
         t.open();
         if (!t.sessionId.empty() && t.sessionId != data.lastSession) {
             data.lastSession = t.sessionId;
@@ -701,6 +773,9 @@ int App::addProject(const std::string& host, const std::string& cwd) {
     auto it = std::ranges::find(data.projects, p);
     if (it == data.projects.end()) {
         data.projects.push_back(p);
+        if (!host.empty()) {
+            remoteHistoryWant = host; // look for its earlier sessions
+        }
         save();
         return static_cast<int>(data.projects.size()) - 1;
     }
@@ -769,6 +844,22 @@ void App::hostLoop() {
                     link->onArrive = [] { AcpHost::wake(); };
                     client->start();
                 }
+            }
+        }
+        if (client) { // a core on each machine the app knows: its threads run there and outlive the connection
+            std::set<std::string> hosts(data.machines.begin(), data.machines.end());
+            for (const auto& p : data.projects) {
+                hosts.insert(p.host);
+            }
+            hosts.erase("");
+            for (const auto& host : hosts) {
+                if (std::ranges::none_of(remotes, [&](const auto& r) { return r->host() == host; })) {
+                    remotes.push_back(std::make_unique<RemoteCore>(host, data));
+                    remotes.back()->client().onRemoved = [this](Thread& t) { forgetThread(&t); };
+                }
+            }
+            for (auto& remote : remotes) {
+                remote->poll();
             }
         }
         // sessions an agent reported for its folder, and the thread that asked
@@ -876,11 +967,60 @@ void App::hostLoop() {
             historyAtMs = nowMs();
             historyOp.start([] { return History::scan(); });
         }
+        // the same for the ssh machines' projects: what was started or continued elsewhere (a terminal, another computer) is listed
+        remoteHistoryOp.check([&](std::vector<History::Found> found) {
+            bool added = false;
+            for (const auto& f : found) {
+                const bool known = std::ranges::any_of(data.threads, [&](const auto& t) {
+                    return t->host == remoteHistoryHost && t->sessionId == f.sessionId && t->agentId == f.agentId;
+                });
+                if (known) {
+                    continue;
+                }
+                auto thread = std::make_unique<Thread>(f.cwd, f.agentId, remoteHistoryHost);
+                thread->title = f.title;
+                thread->sessionId = f.sessionId;
+                thread->updatedAt = f.updatedAt;
+                addThread(std::move(thread));
+                added = true;
+            }
+            trace::event("history.remote", std::format("host={} found={} added={}", remoteHistoryHost, found.size(), added));
+            if (added) {
+                save();
+                imshell::requestFrames();
+            }
+        });
+        if (!remoteHistoryOp.isRunning() && (!remoteHistoryWant.empty() || nowMs() - remoteHistoryAtMs > 300'000)) {
+            std::vector<std::string> hosts;
+            for (const auto& p : data.projects) {
+                if (!p.host.empty() && Ssh::connected(p.host) && std::ranges::find(hosts, p.host) == hosts.end()) {
+                    hosts.push_back(p.host);
+                }
+            }
+            std::string pick = std::exchange(remoteHistoryWant, {});
+            if (pick.empty() && !hosts.empty()) {
+                pick = hosts[remoteHistoryNext++ % hosts.size()];
+            }
+            if (!pick.empty() && Ssh::connected(pick)) {
+                remoteHistoryAtMs = nowMs();
+                remoteHistoryHost = pick;
+                std::vector<std::string> cwds;
+                for (const auto& p : data.projects) {
+                    if (p.host == pick) {
+                        cwds.push_back(p.cwd);
+                    }
+                }
+                remoteHistoryOp.start([pick, cwds] { return History::scanRemoteProjects(pick, cwds); });
+            } else if (!pick.empty()) {
+                remoteHistoryWant = pick; // not connected yet: when it is
+            }
+        }
         // an idle loop draws nothing, so a caret would stay in whichever phase it was last drawn: beat a few frames while one is typed in
         if (static long long blinkAt = 0; textInput && nowMs() - blinkAt >= 400) {
             blinkAt = nowMs();
             imshell::requestFrames(std::chrono::milliseconds(80));
         }
+        watchSleep();
         hostWake.wait_for(lock, std::chrono::milliseconds(250));
     }
 }
@@ -1075,6 +1215,51 @@ void App::linkCheck(const char* cause) {
     }).detach();
 }
 
+// the machine woke: how long it slept is the sleep counter's step. checked from the host thread, which runs without frames
+void App::watchSleep() {
+    static double last = trace::sleptMs();
+    const double now = trace::sleptMs();
+    if (now - last > 5000) {
+        trace::event("wake", std::format("slept_ms={:.0f} wall={}", now - last, trace::wallClock()));
+        wokePending = true;
+        imshell::requestFrames();
+    }
+    last = now;
+    // a connection that went away while nobody looked: say so once (the sidebar only notices when it draws)
+    for (auto& entry : hostLinks) {
+        if (entry.second.state == "connected" && !Ssh::connected(entry.first)) {
+            setHostLink(entry.first, "dropped", "connection lost");
+        }
+    }
+}
+
+void App::wakeProbe() {
+    std::set<std::string> hosts;
+    const Thread* shown = (current >= 0 && current < static_cast<int>(data.threads.size()) ? data.threads[current].get() : nullptr);
+    for (const auto& t : data.threads) {
+        if (!t->host.empty() && (t->hasAgent() || t.get() == shown || Ssh::connected(t->host))) {
+            hosts.insert(t->host);
+        }
+    }
+    for (const auto& host : hosts) {
+        if (!wakeBusy.insert(host).second) {
+            continue;
+        }
+        setHostLink(host, "connecting", "wake");
+        std::thread([this, host] {
+            std::string error;
+            const double from = trace::nowMs();
+            const bool ok = Ssh::check(host, error, 4000);
+            trace::event("wake.probe", std::format("host={} {} {:.0f} ms", host, ok ? "ready" : "failed: " + error, trace::nowMs() - from));
+            {
+                std::lock_guard lock(wakeMutex);
+                wakeDone.push_back({host, ok, error});
+            }
+            imshell::requestFrames();
+        }).detach();
+    }
+}
+
 void App::setHostLink(const std::string& host, const char* state, const std::string& reason) {
     auto& link = hostLinks[host];
     if (link.state == state && link.reason == reason) {
@@ -1093,6 +1278,25 @@ App::HostLink App::hostStatus(const std::string& host) const {
 }
 
 void App::linkPoll() {
+    std::vector<WakeResult> got;
+    {
+        std::lock_guard lock(wakeMutex);
+        got.swap(wakeDone);
+    }
+    for (const auto& r : got) {
+        wakeBusy.erase(r.host);
+        setHostLink(r.host, r.ok ? "connected" : "failed", r.ok ? "" : r.error);
+        for (const auto& t : data.threads) {
+            if (t->host != r.host) {
+                continue;
+            }
+            if (r.ok) {
+                t->resumeIfDropped();
+            } else if (current >= 0 && current < static_cast<int>(data.threads.size()) && t == data.threads[current]) {
+                ui::Toast(("Cannot reach " + r.host + ": " + r.error).c_str(), ui::Tone::Danger, 6);
+            }
+        }
+    }
     if (linkBusy) {
         imshell::requestFrames(std::chrono::milliseconds(200));
     }
@@ -1172,8 +1376,38 @@ void App::trackWindow() {
 }
 #endif
 
+// what the ui thread is doing, for a frame that takes long (a stall is logged when it ends, and by the watchdog while it lasts)
+static std::atomic<long long> gFrameStartMs{0};
+static std::atomic<const char*> gPhase{""};
+
 void App::frame() {
     trace::Span frameSpan("slow-frame", "", 30);
+    gFrameStartMs = static_cast<long long>(trace::nowMs());
+    gPhase = "start";
+    static const bool watchdog = [] {
+        std::thread([] {
+            long long reported = 0;
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                const long long began = gFrameStartMs;
+                if (began > 0 && static_cast<long long>(trace::nowMs()) - began > 500 && reported != began) {
+                    reported = began;
+                    trace::warn("ui.stalled", std::format("for {} ms and still in the frame, in: {}", static_cast<long long>(trace::nowMs()) - began, gPhase.load()));
+                }
+            }
+        }).detach();
+        return true;
+    }();
+    (void)watchdog;
+    struct StallEnd {
+        double from = trace::nowMs();
+        ~StallEnd() {
+            gFrameStartMs = 0;
+            if (const double took = trace::nowMs() - from; took > 150) {
+                trace::warn("ui.stall", std::format("ms={:.0f} last-phase={}", took, gPhase.load()));
+            }
+        }
+    } stallEnd;
 #if !TARGET_OS_IPHONE
     trackWindow();
 #endif
@@ -1198,6 +1432,7 @@ void App::frame() {
             tally.add(trace::nowMs() - from);
         }
     } timed;
+    gPhase = "waiting-for-host-lock";
     const double lockFrom = trace::nowMs();
     const double frameFrom = lockFrom;
     std::lock_guard lock(hostMutex);
@@ -1207,11 +1442,11 @@ void App::frame() {
         static auto drift = system_clock::now().time_since_epoch() - steady_clock::now().time_since_epoch();
         static bool focusedBefore = true;
         const auto now = system_clock::now().time_since_epoch() - steady_clock::now().time_since_epoch();
-        const bool woke = now - drift > seconds(10);
+        const bool woke = now - drift > seconds(10) || wokePending.exchange(false);
         drift = now;
         const bool focused = !ImGui::GetIO().AppFocusLost;
         if (woke) {
-            linkCheck("wake");
+            wakeProbe();
         } else if (focused && !focusedBefore) {
             linkCheck("focus");
         }
@@ -1223,6 +1458,7 @@ void App::frame() {
         trace::event("ui-waited-for-host", std::format("{:.1f} ms  cause: host thread's {}", waited, hostLastSlow));
         frameSpan.note(std::format("cause=host-lock {:.0f} ms ({})", waited, hostLastSlow));
     }
+    gPhase = "frame-setup";
     lastFrameMs = nowMs();
     textInput = ImGui::GetIO().WantTextInput;
     syncModifiers();
@@ -1236,6 +1472,7 @@ void App::frame() {
         }
     }
     pressedSession.clear();
+    gPhase = "polls";
     scanOp.check([this](Scan got) {
         scan = std::move(got);
         // first launch: the agents whose cli is here start turned on
@@ -1253,6 +1490,7 @@ void App::frame() {
     filesPoll();
     watchPoll();
     attachPoll();
+    gPhase = "warm-hosts";
     // a host the app is connected to: its newest threads are read quietly, one at a time, so a click finds them warm
     {
         static std::set<std::string> warmed;
@@ -1444,7 +1682,7 @@ void App::frame() {
                     resized |= imshell::EndResizable();
                 }
                 if (std::exchange(terminalExited, false)) {
-                    terminals.erase(&t); // opening the panel again starts a new shell
+                    closeTerminal(&t, "shell-exited"); // opening the panel again starts a new shell
                     terminalOpen = false;
                     focusInput = true;
                 }
@@ -1846,7 +2084,12 @@ void App::frame() {
     }
     // a sign-in the open thread wants run: in its terminal, opened for it
     if (current >= 0 && !data.threads[current]->terminalCommand.empty()) {
-        terminalRun = std::exchange(data.threads[current]->terminalCommand, {});
+        Thread& t = *data.threads[current];
+        t.signInCommand = std::exchange(t.terminalCommand, {});
+        // the shell prints the exit code when the sign-in ends: the window reads it and goes on by itself
+        terminalRun = t.signInCommand + "; printf 'imcode-signin-exit:%s\\n' $?";
+        t.signInWatch = true;
+        t.signInExit = 0;
         terminalOpen = true;
         focusTerminal = true;
     }
@@ -1934,7 +2177,8 @@ int main(int argc, char** argv) {
         const std::string_view mode = argv[1];
 #ifdef __APPLE__
         if (mode == "--core") {
-            return CoreDock::run(dir); // the core with a Dock tile
+            const EmbeddedImage* tray = findEmbeddedImage("tray");
+            return CoreDock::run(dir, tray ? tray->data : nullptr, tray ? tray->size : 0); // the core with a menu-bar item
         }
 #endif
         return mode == "--core" ? CoreServer::run(dir) : mode == "--stop" ? CoreServer::stop(dir) : CoreServer::connect(dir);
@@ -2007,6 +2251,9 @@ int main(int argc, char** argv) {
     // stop the shells and the agents while the loop they wake still exists, not during static teardown
     app.stopHost();
     app.endCoreIfNotKept();
+    if (!app.terminals.empty()) {
+        trace::event("terminal.close", std::format("count={} reason=quit", app.terminals.size()));
+    }
     app.terminals.clear();
     app.data.threads.clear();
     AcpHost::setWake(nullptr);

@@ -10,6 +10,7 @@
 #include "trace.hpp"
 
 #include "imshell/clipboard.hpp"
+#include "paste.hpp"
 #include "imshell/image.hpp"
 #include "imshell/frames.hpp"
 #include "imshell/shortcut_key.hpp"
@@ -22,6 +23,7 @@
 #include "imshell/file_dialog.hpp"
 #include "imshell/components.hpp"
 #include "colors.hpp"
+#include "rank.hpp"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -267,6 +269,21 @@ bool App::diffBlock(const std::string& path, int added, int removed, const std::
     return clicked;
 }
 
+// how a file is named in the text: spaces break the mention, so the name is quoted (an agent that reads escapes gets those)
+static std::string mentionOf(const std::string& agentId, const std::string& file) {
+    if (file.find(' ') == std::string::npos) {
+        return "@" + file;
+    }
+    if (agentId.starts_with("gemini")) {
+        std::string out = "@";
+        for (const char c : file) {
+            out += c == ' ' ? std::string("\\ ") : std::string(1, c);
+        }
+        return out;
+    }
+    return "@\"" + file + "\"";
+}
+
 void App::transcriptItem(Thread& t, Item& it, int index, float width) {
     const Colors colors = themeColors();
     ImGui::PushID(index);
@@ -303,7 +320,16 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
         break;
     }
     case Item::Kind::Assistant:
-        imshell::Markdown::Render(it.text, std::format("m{}", index));
+        markdownHost = t.host;
+        {
+            // a link shows the hand only while it would open (the shortcut key held, or a touch): a plain click selects text
+            const ImGuiMouseCursor before = ImGui::GetMouseCursor();
+            imshell::Markdown::Render(it.text, std::format("m{}", index));
+            if (before != ImGuiMouseCursor_Hand && ImGui::GetMouseCursor() == ImGuiMouseCursor_Hand && !imshell::ShortcutKeyDown() &&
+                ImGui::GetIO().MouseSource != ImGuiMouseSource_TouchScreen) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
+            }
+        }
         break;
     case Item::Kind::Thought:
         ImGui::PushStyleColor(ImGuiCol_Text, colors.overlay1);
@@ -431,7 +457,15 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
         if (it.answered) {
             ImGui::TextColored(colors.subtext0, "-> %s", it.choice.c_str());
             if (it.terminalSignIn) {
-                ImGui::TextWrapped("Finish signing in in the terminal below, then continue.");
+                if (t.signInExit != 0) { // the command ended with an error: what it printed is in the terminal
+                    ImGui::TextColored(colors.red, "Sign-in did not complete (exit %d). See the terminal below.", t.signInExit);
+                    if (imshell::SmallButton("Retry", imshell::ButtonVariant::Primary)) {
+                        t.terminalCommand = t.signInCommand;
+                    }
+                    ImGui::SameLine(0, Theme::Spacing::S);
+                } else {
+                    ImGui::TextWrapped("Finish signing in in the terminal below; it continues by itself.");
+                }
                 if (imshell::SmallButton("Continue", imshell::ButtonVariant::Primary)) {
                     t.continueAfterTerminalSignIn(it);
                 }
@@ -466,6 +500,19 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
         break;
     case Item::Kind::Error:
         ui::Callout("Error", it.text.c_str(), ui::Tone::Danger);
+        if (!it.details.empty()) { // the agent's own lines: a fixed box, so opening it moves nothing else
+            bool& shown = *ImGui::GetStateStorage()->GetBoolRef(ImGui::GetID("##details"));
+            if (imshell::SmallButton(shown ? "Hide details##d" : "Show details##d", imshell::ButtonVariant::Secondary)) {
+                shown = !shown;
+            }
+            if (shown) {
+                ImGui::BeginChild("##detailsbox", ImVec2(0, ImGui::GetTextLineHeightWithSpacing() * 6), ImGuiChildFlags_Borders);
+                ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
+                ImGui::TextWrapped("%s", it.details.c_str());
+                ImGui::PopStyleColor();
+                ImGui::EndChild();
+            }
+        }
         if (it.resumeChoice && !it.answered) {
             if (imshell::Button("Try again", imshell::ButtonVariant::Primary)) {
                 it.answered = true;
@@ -592,37 +639,9 @@ void App::composer(Thread& t, float width) {
          (imshell::ShortcutKeyDown() && ImGui::IsKeyPressed(ImGuiKey_V, false)))) {
         const auto tempDir = std::filesystem::temp_directory_path() / "imcode-pasted";
         // copied files as they are; a picture (a screenshot, a copied image) saved as a png
-        std::vector<std::string> pasted;
         const auto items = imshell::Clipboard::Read();
-        // a picture copied from an app can come with a file reference beside it (a temporary file, a link):
-        // the picture is what was copied. copied files never carry a picture without their path
-        const bool picture = std::ranges::any_of(items, [](const auto& item) { return item.has("image/png") && item.file().empty(); });
-        if (trace::enabled()) {
-            std::string seen;
-            for (const auto& item : items) {
-                seen += "[" + std::filesystem::path(item.file()).filename().string() + ":";
-                for (const auto& [type, bytes] : item.data) {
-                    seen += " " + type;
-                }
-                seen += "] ";
-            }
-            trace::event("paste.items", seen);
-        }
-        for (const auto& item : items) {
-            if (const std::string file = item.file(); !file.empty()) {
-                if (!picture) {
-                    pasted.push_back(file);
-                }
-            } else if (item.has("image/png")) {
-                std::error_code made;
-                std::filesystem::create_directories(tempDir, made);
-                const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
-                const auto png = tempDir / std::format("pasted-{}-{}.png", stamp, pasted.size());
-                if (std::ofstream(png, std::ios::binary) << item.get("image/png")) {
-                    pasted.push_back(png.string());
-                }
-            }
-        }
+        PasteResult got = attachmentsFromClipboard(items, tempDir);
+        std::vector<std::string>& pasted = got.files;
         // a wall of text (a log, a file) goes along as a file, not into the message
         const char* text = ImGui::GetClipboardText();
         if (pasted.empty() && text && std::strlen(text) > 4000) {
@@ -634,7 +653,13 @@ void App::composer(Thread& t, float width) {
                 pasted.push_back(file.string());
             }
         }
-        if (!pasted.empty()) {
+        for (const auto& note : got.notes) {
+            ui::Toast(note.c_str(), ui::Tone::Warning, 4); // what could not be attached, in the toast corner
+        }
+        trace::event("paste", std::format("kinds={} text_len={} files={} image={} result={}", got.kinds.empty() ? "none" : got.kinds,
+                                          text ? std::strlen(text) : 0, pasted.size(), got.image,
+                                          got.notes.empty() ? "ok" : "err " + got.notes.front()));
+        if (!pasted.empty() || !got.notes.empty()) { // copied files (or a folder): the name the field also pastes as text is put back
             attachments.insert(attachments.end(), pasted.begin(), pasted.end());
             imshell::requestFrames(); // the strip is drawn before this point: an idle loop would show it late
             picker.replace = std::string(input);
@@ -661,10 +686,54 @@ void App::composer(Thread& t, float width) {
                 data->InsertChars(0, picker->replace->c_str());
                 picker->replace.reset();
             }
+            if (picker->setCaret) { // a thread's draft comes back with its caret and selection
+                const auto place = *std::exchange(picker->setCaret, std::nullopt);
+                data->CursorPos = std::min(place[0], data->BufTextLen);
+                data->SelectionStart = std::min(place[1], data->BufTextLen);
+                data->SelectionEnd = std::min(place[2], data->BufTextLen);
+            } else {
+                picker->caret = data->CursorPos;
+                picker->selA = data->SelectionStart;
+                picker->selB = data->SelectionEnd;
+            }
             return 0;
         },
         &picker);
     ImGui::PopStyleVar();
+    // right-click: stock imgui has no menu on a text field. the selection is the one the callback saw last frame
+    if (ImGui::IsMouseReleased(ImGuiMouseButton_Right) && ImGui::IsItemHovered()) {
+        ImGui::OpenPopup("inputMenu");
+    }
+    if (ImGui::BeginPopup("inputMenu")) {
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(Theme::Spacing::M, Theme::Spacing::M));
+        const std::string whole = input;
+        const int len = static_cast<int>(whole.size());
+        const int from = std::clamp(std::min(picker.selA, picker.selB), 0, len), to = std::clamp(std::max(picker.selA, picker.selB), 0, len);
+        const char* clip = ImGui::GetClipboardText();
+        const bool hasSelection = to > from;
+        auto put = [&](const std::string& text, int caret) {
+            picker.replace = text.substr(0, sizeof(input) - 1);
+            picker.setCaret = std::array<int, 3>{caret, caret, caret};
+            focusInput = true;
+        };
+        if (ImGui::MenuItem("Cut", nullptr, false, hasSelection)) {
+            ImGui::SetClipboardText(whole.substr(from, to - from).c_str());
+            put(whole.substr(0, from) + whole.substr(to), from);
+        }
+        if (ImGui::MenuItem("Copy", nullptr, false, hasSelection)) {
+            ImGui::SetClipboardText(whole.substr(from, to - from).c_str());
+        }
+        if (ImGui::MenuItem("Paste", nullptr, false, clip && *clip)) {
+            const std::string pasted = clip;
+            put(whole.substr(0, from) + pasted + whole.substr(to), from + static_cast<int>(pasted.size()));
+        }
+        if (ImGui::MenuItem("Select all", nullptr, false, len > 0)) {
+            picker.setCaret = std::array<int, 3>{len, 0, len};
+            focusInput = true;
+        }
+        ImGui::PopStyleVar();
+        ImGui::EndPopup();
+    }
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 2); // what the field took above itself
     // to find why enter does nothing: every press while the field is active, and what it did
     // (a press that sends deactivates the field in the same frame: active is false then)
@@ -714,14 +783,27 @@ void App::composer(Thread& t, float width) {
     // "/" at the start: the agent's commands. "@" starting the last word: the project's files
     {
         const std::string text = input;
-        const size_t word = text.find_last_of(" \n") + 1; // 0 when there is no space
+        const size_t word = text.find_last_of(" \t\n") + 1; // 0 when there is no space
         const bool commandMode = text.starts_with("/") && word == 0;
         if (commandMode) {
             t.wake(); // the commands come from the agent
         }
-        const bool fileMode = !commandMode && word < text.size() && text[word] == '@';
+        // "@" starts a mention at the start of a word or after punctuation ("(@x"), not inside one ("a@b")
+        size_t at = std::string::npos;
+        for (size_t i = text.size(); i > word; --i) {
+            const char before = i - 1 > word ? text[i - 2] : ' ';
+            if (text[i - 1] == '@' && !(std::isalnum(static_cast<unsigned char>(before)) || before == '_')) {
+                at = i - 1;
+                break;
+            }
+        }
+        const bool fileMode = !commandMode && at != std::string::npos;
+        // the text after "@" (and an opening quote): a path when it starts like one
+        const size_t mentionAt = at == std::string::npos ? 0 : at + (at + 1 < text.size() && text[at + 1] == '"' ? 2 : 1);
+        const std::string mention = fileMode ? text.substr(mentionAt) : std::string();
+        const bool pathMode = fileMode && (mention.starts_with("/") || mention == "~" || mention.starts_with("~/") || mention.starts_with("./") || mention.starts_with("../"));
         struct Row {
-            std::string label, detail, insert, attach; // attach: a local file that goes with the message
+            std::string label, detail, insert, attach, pick; // attach: a local file that goes with the message; pick: the file taken, for the ranking
         };
         std::vector<Row> rows;
         auto matches = [](const std::string& hay, const std::string& needle) {
@@ -740,36 +822,162 @@ void App::composer(Thread& t, float width) {
                     }
                 }
             }
+        } else if (text != picker.dismissed && fileMode && pathMode) {
+            // a path typed after "@": that folder is listed (this machine or the thread's host) and filtered by the last segment
+            const size_t slash = mention.rfind('/');
+            const std::string typedDir = slash == std::string::npos ? "~/" : mention.substr(0, slash + 1);
+            const std::string tail = slash == std::string::npos ? "" : mention.substr(slash + 1);
+            std::string spec = typedDir.size() > 1 ? typedDir.substr(0, typedDir.size() - 1) : typedDir; // no trailing slash, "/" stays
+            if (spec.starts_with("./") || spec.starts_with("../") || spec == "." || spec == "..") {
+                spec = t.cwd + "/" + spec; // relative to the thread's folder; the host resolves the dots
+            }
+            const std::string key = t.host + "\n" + spec;
+            picker.pathOp.check([&](std::pair<std::string, std::vector<std::pair<std::string, bool>>> got) {
+                picker.pathCache[got.first] = {std::move(got.second), trace::nowMs()};
+            });
+            const auto cached = picker.pathCache.find(key);
+            if (!picker.pathOp.isRunning() && (cached == picker.pathCache.end() || trace::nowMs() - cached->second.second > 10000)) {
+                picker.pathOp.start([key, host = t.host, spec] {
+                    std::vector<std::pair<std::string, bool>> entries;
+                    std::string dir = spec;
+                    if (host.empty()) {
+                        if (dir == "~" || dir.starts_with("~/")) {
+                            const char* home = homeEnv();
+                            dir = (home ? std::string(home) : std::string("/")) + dir.substr(1);
+                        }
+                        std::error_code ec;
+                        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+                            std::error_code e;
+                            entries.emplace_back(entry.path().filename().string(), entry.is_directory(e));
+                        }
+                    } else {
+                        Ssh::Error error;
+                        if (const auto session = Ssh::session(host, "", error)) {
+                            if (dir == "~" || dir.starts_with("~/")) {
+                                dir = session->realpath(".", error.message) + dir.substr(1);
+                            }
+                            for (auto& entry : session->list(dir, error.message)) {
+                                entries.emplace_back(std::move(entry.name), entry.dir);
+                            }
+                        }
+                    }
+                    std::ranges::sort(entries, [](const auto& a, const auto& b) { return a.second != b.second ? a.second : a.first < b.first; });
+                    return std::pair{key, std::move(entries)};
+                });
+            }
+            static const std::vector<std::pair<std::string, bool>> none;
+            const auto& entries = cached == picker.pathCache.end() ? none : cached->second.first;
+            if (cached == picker.pathCache.end()) {
+                rows.push_back({"Loading...", "", text, {}});
+            } else if (entries.empty()) {
+                rows.push_back({"Nothing in " + typedDir, "", text, {}});
+            }
+            std::vector<std::pair<double, const std::pair<std::string, bool>*>> scored;
+            for (const auto& entry : entries) {
+                if (entry.first.starts_with(".") && !tail.starts_with(".")) {
+                    continue; // hidden entries only when asked for by a dot
+                }
+                if (const double s = Rank::score(entry.first, tail); s >= 0 && Rank::gaps(Rank::lower(entry.first), Rank::lower(tail)) >= 0) { // letters in order: no typo matches in a folder
+                    scored.emplace_back(s, &entry);
+                }
+            }
+            std::ranges::stable_sort(scored, [](const auto& a, const auto& b) { return a.first > b.first; });
+            std::string absolute = spec; // where a local file is read from
+            if (absolute == "~" || absolute.starts_with("~/")) {
+                const char* home = homeEnv();
+                absolute = (home ? std::string(home) : std::string("/")) + absolute.substr(1);
+            }
+            if (static std::string traced; traced != text + (cached != picker.pathCache.end() ? "1" : "0")) { // to find why a path list is missing: once per text and load state
+                traced = text + (cached != picker.pathCache.end() ? "1" : "0");
+                trace::event("picker.path", std::format("spec={} entries={} matched={} loaded={} running={}", spec, entries.size(), scored.size(), cached != picker.pathCache.end(), picker.pathOp.isRunning()));
+            }
+            for (const auto& [score, entry] : scored) {
+                if (rows.size() >= 8) {
+                    break;
+                }
+                if (entry->second) { // a folder: the mention goes on into it
+                    rows.push_back({entry->first + "/", typedDir, text.substr(0, mentionAt) + typedDir + entry->first + "/", {}});
+                } else {
+                    const std::string joined = typedDir + entry->first;
+                    rows.push_back({entry->first, typedDir,
+                                    t.host.empty() ? text.substr(0, at) : text.substr(0, at) + mentionOf(t.agentId, joined) + " ",
+                                    t.host.empty() ? (absolute == "/" ? "" : absolute) + "/" + entry->first : std::string()});
+                }
+            }
         } else if (text != picker.dismissed && fileMode) {
             const std::string key = t.host + "\n" + t.cwd;
             picker.op.check([&](std::pair<std::string, std::vector<std::string>> got) {
-                picker.filesFor = std::move(got.first);
-                picker.files = std::move(got.second);
+                picker.cache[got.first] = {std::move(got.second), trace::nowMs()};
             });
-            if (picker.filesFor != key && !picker.op.isRunning()) {
+            // a list is kept per folder: shown at once, and read again in the background when old
+            const auto cached = picker.cache.find(key);
+            if (!picker.op.isRunning() && (cached == picker.cache.end() || trace::nowMs() - cached->second.second > 20000)) {
                 picker.op.start([key, host = t.host, cwd = t.cwd] { return std::pair{key, projectFiles(host, cwd)}; });
             }
-            // a host's list takes a while: say so, rather than showing nothing
-            if (picker.filesFor != key) {
-                rows.push_back({"Looking for files...", "", text, {}});
-            } else if (picker.files.empty()) {
+            static const std::vector<std::string> none;
+            const auto& files = cached == picker.cache.end() ? none : cached->second.first;
+            // a host's first list takes a while: say so, rather than showing nothing
+            if (cached == picker.cache.end()) {
+                rows.push_back({"Loading files...", "", text, {}});
+            } else if (files.empty()) {
                 rows.push_back({"No files found in this folder", "", text, {}});
             }
-            for (const auto& file : picker.filesFor == key ? picker.files : std::vector<std::string>{}) {
-                if (matches(file, text.substr(word + 1)) && rows.size() < 8) {
+            // ranked once per query and list, not every frame: the file name first, a slip still matches, past picks ahead
+            const std::string query = at + 1 < text.size() && text[at + 1] == '"' ? text.substr(at + 2) : text.substr(at + 1);
+            static std::string lastQuery, lastKey;
+            static double lastRead = -2;
+            static std::vector<std::string> best;
+            const double read = cached == picker.cache.end() ? -1 : cached->second.second;
+            if (query != lastQuery || key != lastKey || read != lastRead) {
+                lastQuery = query;
+                lastKey = key;
+                lastRead = read;
+                const auto past = data.picks.find(key);
+                const long long now = std::time(nullptr);
+                std::vector<std::pair<double, const std::string*>> scored;
+                for (const auto& file : files) {
+                    double s = Rank::score(file, query);
+                    if (s < 0) {
+                        continue;
+                    }
+                    if (past != data.picks.end()) {
+                        for (const auto& [path, count, last] : past->second) {
+                            if (path == file) {
+                                s += std::min(count, 10) * 20.0 / (1.0 + static_cast<double>(now - last) / 86400.0 / 14.0);
+                            }
+                        }
+                    }
+                    scored.emplace_back(s, &file);
+                }
+                const size_t top = std::min<size_t>(8, scored.size());
+                std::ranges::partial_sort(scored, scored.begin() + static_cast<std::ptrdiff_t>(top),
+                                          [](const auto& a, const auto& b) { return a.first > b.first; });
+                best.clear();
+                for (size_t i = 0; i < top; ++i) {
+                    best.push_back(*scored[i].second);
+                }
+            }
+            for (const auto& file : best) {
+                if (rows.size() < 8) {
                     // shortcut: a file on another machine stays a "@path" in the text for the agent to read
                     rows.push_back({file.substr(file.find_last_of('/') + 1), file,
-                                    t.host.empty() ? text.substr(0, word) : text.substr(0, word) + "@" + file + " ",
-                                    t.host.empty() ? t.cwd + "/" + file : std::string()});
+                                    t.host.empty() ? text.substr(0, at) : text.substr(0, at) + mentionOf(t.agentId, file) + " ",
+                                    t.host.empty() ? t.cwd + "/" + file : std::string(), file});
                 }
             }
         }
-        // to find why a picker is missing: logged once per text
-        if (static std::string seen; rows.empty() && (commandMode || fileMode) && seen != text) {
+        // to find why a picker is missing: once per text that ends in "@" or has a mention open
+        if (static std::string seen; (fileMode || text.ends_with("@")) && seen != text) {
             seen = text;
-            trace::event("picker.empty", std::format("mode={} commands={} files={} listed={} dismissed={} agent={}", commandMode ? "cmd" : "file",
-                                                      t.commands.size(), picker.files.size(), picker.filesFor == t.host + "\n" + t.cwd,
-                                                      text == picker.dismissed, t.hasAgent()));
+            const bool loaded = picker.cache.contains(t.host + "\n" + t.cwd);
+            const char* reason = commandMode                 ? "command"
+                                 : text == picker.dismissed  ? "dismissed"
+                                 : !fileMode                 ? "not-a-mention"
+                                 : !loaded                   ? "loading"
+                                 : rows.empty()              ? "no-match"
+                                                             : "files";
+            trace::event("picker.trigger", std::format("at={} prev={} shown={} reason={}", text.size() - 1,
+                                                        text.size() > 1 ? text[text.size() - 2] : '^', !rows.empty(), reason));
         }
         if (!rows.empty()) {
             picker.selected = std::clamp(picker.selected + (ImGui::IsKeyPressed(ImGuiKey_DownArrow) ? 1 : 0) -
@@ -795,6 +1003,7 @@ void App::composer(Thread& t, float width) {
                          ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
                              ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
                              ImGuiWindowFlags_NoMove);
+            ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow()); // giving the field the keyboard raised its window over the list
             for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
                 const ImVec2 at = ImGui::GetCursorPos();
                 if (rowButton(("##pick" + std::to_string(i)).c_str(), i == picker.selected, line + 8)) {
@@ -814,6 +1023,9 @@ void App::composer(Thread& t, float width) {
             if (accept >= 0) {
                 if (!rows[accept].attach.empty()) {
                     attachments.push_back(rows[accept].attach);
+                }
+                if (!rows[accept].pick.empty()) {
+                    recordPick(t.host + "\n" + t.cwd, rows[accept].pick);
                 }
                 picker.replace = rows[accept].insert;
                 picker.selected = 0;
@@ -1430,6 +1642,10 @@ void App::threadView(Thread& t) {
 }
 
 void App::threadBody(Thread& t) {
+    if (t.wantsReconnect()) {
+        trace::event("agent.reconnect", std::format("host={} reason=link-back", t.host));
+        t.wake(); // the host answers again: the agent resumes now, not on the next message
+    }
     t.markRead(); // it is being looked at
     // a saved thread on this machine that stays open for a moment starts its agent: it can take ten
     // seconds to come up, and that then overlaps with reading and writing. a thread only passed
@@ -1577,9 +1793,15 @@ void App::threadBody(Thread& t) {
     // past it, which let the transcript scroll sideways)
     const float reach = std::max(0.0f, Theme::Spacing::XL - pads.right);
     ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 8);
+    // back to a thread: its transcript opens where it was left (this frame, not the next)
+    const bool restoredNow = restoreScroll.has_value();
+    if (restoreScroll) {
+        ImGui::SetNextWindowScroll(ImVec2(0, *std::exchange(restoreScroll, std::nullopt)));
+    }
     ImGui::BeginChild("transcript", ImVec2(ImGui::GetContentRegionAvail().x + reach,
                                            -(composerHeight - grown + Theme::Spacing::L + queued +
                                              ImGui::GetFrameHeightWithSpacing())));
+    ImGui::PushID(&t); // each thread's ids are its own: a card opened here is not opened in another thread's row of the same number
     // selecting text in the transcript leaves the input, so the copy chord is not taken by the field (a plain click keeps it)
     if (ImGui::IsWindowHovered() && (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4) || ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) && ImGui::GetIO().WantTextInput) {
         ImGui::ClearActiveID();
@@ -1801,11 +2023,17 @@ void App::threadBody(Thread& t) {
     } else if (shiftAbove != 0) {
         ImGui::SetScrollY(std::max(0.0f, ImGui::GetScrollY() + shiftAbove)); // keep the text in view where it was
     }
+    if (!restoredNow) { // the place to come back to
+        ViewState& view = views[&t];
+        view.scrollY = ImGui::GetScrollY();
+        view.atBottom = shownRevision < 0 || ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - lastGrown - 2;
+    }
     const bool away = ImGui::GetScrollY() < ImGui::GetScrollMaxY() - 80;
     const ImVec2 viewAt = ImGui::GetWindowPos(), viewSize = ImGui::GetWindowSize();
     if (ImGui::GetScrollMaxX() > 0) {
         ImGui::SetScrollX(0); // never sideways: anything wider scrolls inside itself
     }
+    ImGui::PopID();
     ImGui::EndChild();
     ImGui::PopStyleVar();
     if (away && shownRevision >= 0) {
@@ -1867,4 +2095,22 @@ void App::threadBody(Thread& t) {
     ImGui::SetCursorPos(ImVec2(left, ImGui::GetCursorPosY() - grown));
     composer(t, width);
     statusLine(t, left);
+}
+
+void App::recordPick(const std::string& key, const std::string& file) {
+    auto& picks = data.picks[key];
+    const long long now = std::time(nullptr);
+    const auto at = std::ranges::find_if(picks, [&](const auto& p) { return std::get<0>(p) == file; });
+    if (at != picks.end()) {
+        ++std::get<1>(*at);
+        std::get<2>(*at) = now;
+    } else {
+        picks.emplace_back(file, 1, now);
+    }
+    constexpr size_t kept = 50;
+    if (picks.size() > kept) { // the longest unused go
+        std::ranges::sort(picks, [](const auto& a, const auto& b) { return std::get<2>(a) > std::get<2>(b); });
+        picks.resize(kept);
+    }
+    Store::saveSettings(dataDir_, data);
 }

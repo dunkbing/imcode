@@ -1,12 +1,14 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 
-// imcode --core on macOS: the core with a Dock tile. while no window is attached the tile shows
-// ("Running in Background"), its menu opens the window or stops the core; with a window the
-// core is out of the Dock. returns the exit code
+// imcode --core on macOS: the core as an accessory app (never in the Dock). while no window is attached a menu-bar
+// item ("Running in Background") opens the window or stops the core; with a window attached the item is hidden
+// (the app has its own tray then). icon: png bytes of a template image, may be null. returns the exit code
 namespace CoreDock {
-    int run(const std::filesystem::path& dir);
+    int run(const std::filesystem::path& dir, const uint8_t* icon = nullptr, size_t iconSize = 0);
 }
 
 namespace CoreDock {

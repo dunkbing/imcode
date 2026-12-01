@@ -5,6 +5,7 @@
 #include "acp_host/host.hpp"
 #include "diff.hpp"
 #include "history.hpp"
+#include "session_lock.hpp"
 #include "trace.hpp"
 #include <map>
 #include <memory>
@@ -38,6 +39,7 @@ struct Item {
     std::string choice;
     bool terminalSignIn = false; // a terminal sign-in is open: offer Continue
     bool resumeChoice = false;   // Error: the session could not be resumed; offer to try again or start over
+    std::string details;         // Error: the rest of what the agent printed, behind "Show details"
     bool loadEarlier = false;    // Info: a button reads more of the transcript
     // TurnChanges: the folder before and after a turn (git trees), and what differs
     std::string treeFrom, treeTo;
@@ -75,9 +77,14 @@ public:
     struct Queued {
         std::string text;
         std::vector<std::string> files;
+        long long at = 0; // when it was queued (ms since start): the trace says how long it waited
     };
     std::vector<Queued> queue; // sent one by one as turns end
     std::string terminalCommand;    // a sign-in to run in this thread's terminal: taken by the app
+    // the window's watch on a sign-in it typed into the terminal: the command (to retry), whether its end marker is awaited, its exit code
+    std::string signInCommand;
+    bool signInWatch = false;
+    int signInExit = 0;
     std::vector<acp::ConfigOption> config; // model, mode, ... as the agent offers them
     // a new thread starts with what was last picked for its agent: option id -> value, applied
     // as the options arrive. `picked` is what the user chose here, taken by the app to remember
@@ -125,6 +132,9 @@ public:
     void open();
     // its agent is needed now (the model picker, the slash commands): started if it is not
     void wake();
+    // a thread whose agent went down with its ssh connection, with the host reachable again: the window starts the agent so the
+    // resume (seconds on a long transcript) is over before the next message, not after it
+    [[nodiscard]] bool wantsReconnect() const;
     // after a failed resume: the same session again, or a new one in its place
     void retryResume();
     void startOver();
@@ -151,7 +161,7 @@ public:
     void preUploaded(const std::map<std::string, std::string>& remote) {
         uploaded_.remote.insert(remote.begin(), remote.end());
     }
-    void cancel();
+    void cancel(const char* by = "user"); // `by` goes to the trace: who asked
     // a queued message goes ahead of the rest right away: the running turn is stopped for it
     void sendNow(size_t queued);
     void setConfig(const std::string& id, const std::string& value);
@@ -210,6 +220,7 @@ private:
     bool newSession_ = false; // the agent was started without a saved session
     long long ownSavedAt_ = 0;
     bool queued_ = false; // a prompt waits for the session
+    bool signedIn_ = false; // a terminal sign-in finished: say so once the session is up
     // a remote host is reached off the ui thread: the result is the error, empty when
     // connected. what was sent meanwhile waits in heldPrompt_
     AcpHost::AsyncOp<std::string> connectOp_;
@@ -237,13 +248,18 @@ private:
     bool uploadDropped_ = false; // stopped meanwhile: the message is not sent
     Uploaded uploaded_;          // answers for the re-entered send()
     bool sendNow_ = false; // the turn was stopped for a queued message: the queue moves on
+    Queued steerPending_;     // "send now" handed to the agent as a steer: asked again as a stop when it cannot take it
+    bool steering_ = false;
     bool bunTried_ = false; // the managed bun was asked for once
     std::string turnBefore_; // the folder as the running turn found it (a git tree); empty: not a repository
     bool watching_ = false; // following the transcript
     bool live_ = false;     // and it was written recently
-    size_t tailBytes_ = 512 * 1024; // how much of the end of a transcript is read at first; "load earlier" grows it
+    size_t tailBytes_ = 4 * 1024 * 1024; // how much of the end of a transcript is read at first; "load earlier" grows it
     bool earlierWanted_ = false;
     bool keepHistory_ = false; // the transcript is on screen: the agent's replay of it is dropped
+    bool reconnectWanted_ = false; // the agent was lost with the connection: start it again once the host answers
+    bool flushPending_ = false; // a turn ended while something else held the queue: it goes as soon as that is over
+    std::unique_ptr<SessionLock> sessionLock_; // held while this thread's agent lives: one agent per session id on a machine
     double traceStartedAt_ = 0, traceSentAt_ = 0; // trace.hpp: when the agent was launched, when the turn began
     bool emptyNoted_ = false; // the "nothing to show" line was added
     [[nodiscard]] bool writtenElsewhere() const; // the transcript was written lately, and not by this app
@@ -264,6 +280,7 @@ private:
     size_t watchOffset_ = 0;
     bool catchingUp_ = false; // the last read was a full one: there is more
     long long watchCheckMs_ = 0;
+    long long cancelAtMs_ = 0; // the user stopped a turn: an exit just after is that
     bool watch(); // start following the transcript; false when there is none
     void follow(); // what the followed transcript gained since the last look
     // while this app's agent sits idle: the transcript growing means another client writes it
