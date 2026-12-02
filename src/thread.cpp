@@ -450,6 +450,20 @@ void Thread::release() {
     ++revision_;
 }
 
+bool Thread::setMcp(Mcp server) {
+    const bool same = server.url == mcp.url && server.name == mcp.name && server.token == mcp.token;
+    mcp = std::move(server);
+    if (same || !acp_) {
+        return true;
+    }
+    if (busy() || needsAnswer() || connectOp_.isRunning()) {
+        return false;
+    }
+    trace::act("agent-restart", "new mcp server");
+    retireAgent(); // the transcript stays; the next send starts the agent with the new server and resumes
+    return true;
+}
+
 void Thread::retryResume() {
     if (link_) {
         link_->call(linkId_, "thread.retryResume", {});

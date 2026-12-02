@@ -400,7 +400,7 @@ json Core::call(Client& client, const std::string& method, const json& params) {
     } else if (method == "thread.sendNow") {
         t.sendNow(params.value("index", size_t(0)));
     } else if (method == "thread.setMcp") { // the token is not saved: a client sends it again after a core restart
-        t.mcp = {params.value("url", ""), params.value("name", ""), params.value("token", "")};
+        return {{"applied", t.setMcp({params.value("url", ""), params.value("name", ""), params.value("token", "")})}};
     } else if (method == "thread.setMeta") {
         t.meta = params.value("meta", json());
         changed_ = true;

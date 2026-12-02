@@ -150,7 +150,8 @@ Errors carry a stable `kind` and a hint, so a client can react without parsing t
 
 For a client that embeds agents in its own app (DearSQL's assistant):
 - `thread.create` takes `meta` (any JSON, kept with the thread and saved, returned in its record, never read by the core) and `mcp` (`{url, name, token}`: an HTTP MCP server offered to the agent when its session starts, on this machine only).
-- `thread.setMeta {meta}` replaces the meta. `thread.setMcp {url, name, token}` replaces the server; it applies from the agent's next session start.
+- `thread.setMeta {meta}` replaces the meta. `thread.setMcp {url, name, token}` replaces the server and answers `{applied}`: an idle agent started with the old one is stopped (the transcript stays; the next message starts the agent again and resumes the session). `applied: false` means a turn or a question still holds the old one; call again once the thread is idle.
+- Thread ids (`t1`, `t2`, ...) are numbered per core process and change when it restarts. A client keys its own records by something it puts in `meta`.
 - The MCP token is never saved or sent back: a record shows only `mcp: true|false`, and a client sends the server again after the core restarts (a new `instance` in `subscribe`).
 - `thread.send` takes `blocks` besides `text` and `files`: ACP content blocks sent after them as they are (a table's DDL as a `resource`). A message with blocks is queued like any other but not steered into a running turn.
 

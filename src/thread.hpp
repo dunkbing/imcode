@@ -148,6 +148,9 @@ public:
     // an idle agent is stopped and its history dropped, so the
     // conversation is free for the agent's cli and comes back fresh when opened again
     void release();
+    // a new mcp server: an idle agent that has the old one is stopped, so the next message starts it with this one
+    // (and resumes the session). false while a turn or a question holds the old one: call again once idle
+    bool setMcp(Mcp server);
     long long leftAt = 0; // when it was last left, to keep the latest idle agents running
     bool errored = false; // the last turn or start ended in an error: shown in the list until the next message
     bool unread = false; // a turn ended and the thread has not been looked at since

@@ -138,7 +138,19 @@ int main(int argc, char** argv) {
     const json listed = rpc(core, b, "subscribe")["result"]["threads"].back()["record"];
     CHECK(listed["meta"] == meta && listed["mcp"] == true && listed.dump().find("secret") == std::string::npos); // the token never leaves
     CHECK(rpc(core, a, "thread.setMeta", {{"thread", dq}, {"meta", {{"connection", 8}}}})["result"].is_object() && dt.meta["connection"] == 8);
-    CHECK(rpc(core, a, "thread.setMcp", {{"thread", dq}, {"url", "http://127.0.0.1:2/mcp"}, {"token", "t2"}})["result"].is_object() && dt.mcp.token == "t2");
+    // a new server (the client restarted): the idle agent holding the old token is stopped, the next message starts one again
+    CHECK(dt.hasAgent());
+    CHECK(rpc(core, a, "thread.setMcp", {{"thread", dq}, {"url", "http://127.0.0.1:2/mcp"}, {"token", "t2"}})["result"]["applied"] == true);
+    CHECK(dt.mcp.token == "t2" && !dt.hasAgent());
+    CHECK(rpc(core, a, "thread.setMcp", {{"thread", dq}, {"url", "http://127.0.0.1:2/mcp"}, {"token", "t2"}})["result"]["applied"] == true); // the same: nothing to do
+    CHECK(!rpc(core, a, "thread.send", {{"thread", dq}, {"text", "again"}}).contains("error"));
+    for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+         (dt.busy() || dt.items.empty() || dt.items.back().text.find("again") == std::string::npos || dt.items.back().kind != Item::Kind::Assistant) &&
+         std::chrono::steady_clock::now() < until;) {
+        core.poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(dt.hasAgent() && dt.items.back().kind == Item::Kind::Assistant && dt.items.back().text.find("again") != std::string::npos);
     CHECK(rpc(core, a, "thread.remove", {{"thread", dq}})["result"].is_object());
     core.poll();
     core.drain(a);
