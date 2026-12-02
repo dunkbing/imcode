@@ -281,6 +281,8 @@ A core started once lives for days, so its own environment goes stale: the ssh-a
 - `TERM` is never inherited from whatever started the core.
 - On a remote host the agent starts under the login shell's `PATH`, as it does now.
 - A core started from a service gets a fresh login environment, not that of a shell that happened to start it.
+- `IMCODE_DATA_DIR` is the core's data folder. `IMCODE_AGENTS_DIR` overrides where agent downloads (the managed Bun, registry binaries) go, which is `<data>/agents` by default; another app's core keeps its own there (DearSQL: `~/.dearsql/agents`).
+- An agent that ships as a binary in the ACP registry (Cursor, Antigravity) and is not on `PATH` is downloaded on its first start, once per thread start; a failure shows as an error item.
 
 ## Platform notes
 

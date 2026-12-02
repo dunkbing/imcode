@@ -260,6 +260,7 @@ private:
     Queued steerPending_;     // "send now" handed to the agent as a steer: asked again as a stop when it cannot take it
     bool steering_ = false;
     bool bunTried_ = false; // the managed bun was asked for once
+    bool registryTried_ = false; // the agent's registry binary was asked for once
     std::string turnBefore_; // the folder as the running turn found it (a git tree); empty: not a repository
     bool watching_ = false; // following the transcript
     bool live_ = false;     // and it was written recently

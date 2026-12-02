@@ -199,9 +199,25 @@ bool Thread::ensureStarted() {
             });
             return false;
         }
+        if (!argv && !def->registryId.empty() && !registryTried_ && !connectOp_.isRunning()) {
+            // a binary agent (cursor, antigravity) not on PATH: its build from the acp registry, fetched once
+            registryTried_ = true;
+            add({.kind = Item::Kind::Info, .text = "Downloading " + def->name + " (once)..."});
+            connectOp_.start([id = def->registryId] {
+                std::string failed;
+                const auto all = AcpRegistry::fetch(failed);
+                const auto found = std::ranges::find(all, id, &AcpRegistry::Agent::id);
+                if (failed.empty() && (found == all.end() || !found->hasBinary)) {
+                    failed = "the agent registry has no build of " + id + " for this system";
+                }
+                if (failed.empty()) {
+                    AcpRegistry::installBinary(*found, failed);
+                }
+                return failed;
+            });
+            return false;
+        }
         if (!argv) {
-            // shortcut: no download of bun or registry binaries yet (the install card in
-            // DearSQL's panel)
             error = def->name + " is not installed (it needs bun or its own binary).";
         }
     }

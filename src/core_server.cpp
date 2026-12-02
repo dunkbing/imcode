@@ -300,7 +300,9 @@ namespace CoreServer {
             return 1;
         }
 
-        AcpRegistry::setInstallRoot(dir / "agents");
+        // IMCODE_AGENTS_DIR: another app's agents folder (dearsql keeps its own downloads in ~/.dearsql/agents)
+        const char* agents = std::getenv("IMCODE_AGENTS_DIR");
+        AcpRegistry::setInstallRoot(agents && *agents ? std::filesystem::path(agents) : dir / "agents");
         History::setCacheDir(dir / "remote-cache");
         trace::open(dir);
         trace::event("core.start", std::format("data={}", dir.string()));
