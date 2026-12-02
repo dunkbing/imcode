@@ -986,7 +986,8 @@ void App::composer(Thread& t, float width) {
             picker.selected = std::clamp(picker.selected + (ImGui::IsKeyPressed(ImGuiKey_DownArrow) ? 1 : 0) -
                                              (ImGui::IsKeyPressed(ImGuiKey_UpArrow) ? 1 : 0),
                                          0, static_cast<int>(rows.size()) - 1);
-            int accept = send ? picker.selected : -1; // enter takes the row, it does not send
+            const bool tab = ImGui::IsKeyPressed(ImGuiKey_Tab) && !ImGui::GetIO().KeyShift; // tab takes the row too, and adds a space after it
+            int accept = send ? picker.selected : tab ? picker.selected : -1; // enter takes the row, it does not send
             send = false;
             if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
                 picker.dismissed = text;
@@ -1031,6 +1032,11 @@ void App::composer(Thread& t, float width) {
                     recordPick(t.host + "\n" + t.cwd, rows[accept].pick);
                 }
                 picker.replace = rows[accept].insert;
+                // tab leaves a space after it, unless the row goes on into a folder or is only a placeholder
+                if (tab && accept == picker.selected && *picker.replace != text && !picker.replace->empty() &&
+                    !picker.replace->ends_with(' ') && !picker.replace->ends_with('/')) {
+                    *picker.replace += ' ';
+                }
                 picker.selected = 0;
                 focusInput = true; // a click on a row took the keyboard
             }
