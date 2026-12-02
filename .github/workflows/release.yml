@@ -30,6 +30,7 @@ jobs:
           - arch: aarch64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120 # a stalled download (a vcpkg mirror) fails instead of holding the run for six hours
     steps:
       - uses: actions/checkout@v4
         with:
@@ -58,6 +59,7 @@ jobs:
   macos:
     needs: core-linux
     runs-on: macos-15
+    timeout-minutes: 120
     env: # without the signing secrets only the core is built (ad hoc signed; another app signs it): no unsigned app for users
       SIGNED: ${{ secrets.MACOS_CERTIFICATE != '' }}
     steps:
@@ -153,6 +155,7 @@ jobs:
           - arch: aarch64
             runner: ubuntu-22.04-arm
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120 # a stalled download (a vcpkg mirror) fails instead of holding the run for six hours
     steps:
       - uses: actions/checkout@v4
         with:
@@ -228,6 +231,7 @@ jobs:
           - arch: arm64
             runner: windows-11-arm
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120 # a stalled download (a vcpkg mirror) fails instead of holding the run for six hours
     continue-on-error: ${{ matrix.arch == 'arm64' }}
     steps:
       - uses: actions/checkout@v4
