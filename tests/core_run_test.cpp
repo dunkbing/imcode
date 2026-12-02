@@ -1,4 +1,4 @@
-// the Core around real Threads, in process, against acp-cpp's echo agent: a client mirrors a turn
+// the Core around real Threads, in process, against acpp's echo agent: a client mirrors a turn
 // from events, another resumes, a repeated request acts once, a stale answer is refused
 #include "../src/core.hpp"
 #include "../src/core_client.hpp"
@@ -120,6 +120,41 @@ int main(int argc, char** argv) {
     CHECK(rpc(core, a, "thread.cancel", {{"thread", "t3"}})["error"]["data"]["kind"] == "not_found");
     const json again = rpc(core, b, "subscribe")["result"];
     CHECK(again["threads"].size() == 2 && again["threads"][0]["id"] == "t1" && again["threads"][1]["id"] == "t2");
+
+    // a client's thread (dearsql): its meta kept as given, an mcp server held in the core, and its own blocks after the text
+    const json meta{{"connection", 7}};
+    const std::string dq = rpc(core, a, "thread.create", {{"cwd", "."}, {"agent", "claude-code"}, {"meta", meta},
+                                                          {"mcp", {{"url", "http://127.0.0.1:1/mcp"}, {"name", "dearsql"}, {"token", "secret"}}}})["result"]["thread"];
+    Thread& dt = *data.threads.back();
+    CHECK(dt.meta == meta && dt.mcp.url == "http://127.0.0.1:1/mcp" && dt.mcp.token == "secret");
+    const json resource{{"type", "resource"}, {"resource", {{"uri", "dearsql://t/users"}, {"mimeType", "text/plain"}, {"text", "users"}}}};
+    CHECK(!rpc(core, a, "thread.send", {{"thread", dq}, {"text", "about "}, {"blocks", json::array({resource})}}).contains("error"));
+    for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+         (dt.busy() || dt.items.size() < 2) && std::chrono::steady_clock::now() < until;) {
+        core.poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(dt.items.size() == 2 && dt.items[1].text.find("users") != std::string::npos); // the echo agent read the resource block
+    const json listed = rpc(core, b, "subscribe")["result"]["threads"].back()["record"];
+    CHECK(listed["meta"] == meta && listed["mcp"] == true && listed.dump().find("secret") == std::string::npos); // the token never leaves
+    CHECK(rpc(core, a, "thread.setMeta", {{"thread", dq}, {"meta", {{"connection", 8}}}})["result"].is_object() && dt.meta["connection"] == 8);
+    // a new server (the client restarted): the idle agent holding the old token is stopped, the next message starts one again
+    CHECK(dt.hasAgent());
+    CHECK(rpc(core, a, "thread.setMcp", {{"thread", dq}, {"url", "http://127.0.0.1:2/mcp"}, {"token", "t2"}})["result"]["applied"] == true);
+    CHECK(dt.mcp.token == "t2" && !dt.hasAgent());
+    CHECK(rpc(core, a, "thread.setMcp", {{"thread", dq}, {"url", "http://127.0.0.1:2/mcp"}, {"token", "t2"}})["result"]["applied"] == true); // the same: nothing to do
+    CHECK(!rpc(core, a, "thread.send", {{"thread", dq}, {"text", "again"}}).contains("error"));
+    for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+         (dt.busy() || dt.items.empty() || dt.items.back().text.find("again") == std::string::npos || dt.items.back().kind != Item::Kind::Assistant) &&
+         std::chrono::steady_clock::now() < until;) {
+        core.poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(dt.hasAgent() && dt.items.back().kind == Item::Kind::Assistant && dt.items.back().text.find("again") != std::string::npos);
+    CHECK(rpc(core, a, "thread.remove", {{"thread", dq}})["result"].is_object());
+    core.poll();
+    core.drain(a);
+    core.drain(b);
 
     // a window's end: mirror Threads from the events, actions as calls, a reconnect catches up
     Store::Data win;

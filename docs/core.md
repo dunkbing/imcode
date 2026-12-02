@@ -148,6 +148,13 @@ One method table is the single source of truth: the client calls and the tests u
 Examples: `thread.create`, `thread.send`, `thread.interrupt`, `thread.setOption`, `permission.answer`, `thread.archive`, `thread.history {before}`, `files.read`, `files.list`, `git.status`.
 Errors carry a stable `kind` and a hint, so a client can react without parsing text.
 
+For a client that embeds agents in its own app (DearSQL's assistant):
+- `thread.create` takes `meta` (any JSON, kept with the thread and saved, returned in its record, never read by the core) and `mcp` (`{url, name, token}`: an HTTP MCP server offered to the agent when its session starts, on this machine only).
+- `thread.setMeta {meta}` replaces the meta. `thread.setMcp {url, name, token}` replaces the server and answers `{applied}`: an idle agent started with the old one is stopped (the transcript stays; the next message starts the agent again and resumes the session). `applied: false` means a turn or a question still holds the old one; call again once the thread is idle.
+- Thread ids (`t1`, `t2`, ...) are numbered per core process and change when it restarts. A client keys its own records by something it puts in `meta`.
+- The MCP token is never saved or sent back: a record shows only `mcp: true|false`, and a client sends the server again after the core restarts (a new `instance` in `subscribe`).
+- `thread.send` takes `blocks` besides `text` and `files`: ACP content blocks sent after them as they are (a table's DDL as a `resource`). A message with blocks is queued like any other but not steered into a running turn.
+
 The schema of the last release is kept in the repository, and a test fails on any change that would break an older client: a removed method or field, a new required input, an input that accepts less.
 A real break needs a new generation, chosen on purpose.
 
@@ -275,6 +282,8 @@ A core started once lives for days, so its own environment goes stale: the ssh-a
 - `TERM` is never inherited from whatever started the core.
 - On a remote host the agent starts under the login shell's `PATH`, as it does now.
 - A core started from a service gets a fresh login environment, not that of a shell that happened to start it.
+- `IMCODE_DATA_DIR` is the core's data folder. `IMCODE_AGENTS_DIR` overrides where agent downloads (the managed Bun, registry binaries) go, which is `<data>/agents` by default; another app's core keeps its own there (DearSQL: `~/.dearsql/agents`).
+- An agent that ships as a binary in the ACP registry (Cursor, Antigravity) and is not on `PATH` is downloaded on its first start, once per thread start; a failure shows as an error item.
 
 ## Platform notes
 

@@ -1,6 +1,8 @@
 # Releasing ImCode
 
-A `v*` tag runs `.github/workflows/release.yml`. It builds the Linux cores (x86_64, aarch64), the macOS app (signed, notarized, with the Linux cores inside), Linux AppImages (x86_64, aarch64) and a Windows zip, then makes one draft release with a `SHA256SUMS`. Check the draft and publish it by hand.
+A `v*` tag runs `.github/workflows/release.yml`. It builds the Linux cores (x86_64, aarch64), the macOS app (signed, notarized, with the Linux cores inside), Linux AppImages (x86_64, aarch64) and Windows zips (x64, arm64), then makes one draft release with a `SHA256SUMS`. Check the draft and publish it by hand.
+
+The core alone is attached too, for another app to ship (DearSQL downloads a pinned one and checks its hash): `imcode-core-linux-x86_64`, `imcode-core-linux-aarch64`, `imcode-core-macos-arm64` (ad hoc signed; the app re-signs it) and `imcode-core-windows-{x64,arm64}.zip` (the exe with its DLLs). Windows arm64 is new: its failure does not hold back the release yet.
 
 The draft is made once Linux and Windows pass; the macOS zip joins it only when the macOS job passes, which needs the signing secrets below.
 

@@ -13,7 +13,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(libssh2 CONFIG REQUIRED)
 find_package(libgit2 CONFIG REQUIRED)
-add_subdirectory(../external/acp-cpp acp-cpp)
+add_subdirectory(../external/acpp acpp)
 add_subdirectory(../external/acp-host acp-host)
 
 set(S ${CMAKE_CURRENT_SOURCE_DIR}/../src)

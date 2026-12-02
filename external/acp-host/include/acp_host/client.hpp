@@ -2,18 +2,24 @@
 
 #include "acp_host/host.hpp"
 #include <acp/connection.hpp>
+#include <acp/v2/client.hpp>
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
-// One agent process and its session, built on acp-cpp. The library calls
+// One agent process and its session, built on acpp. The library calls
 // back on its reader thread; this adapter turns those calls into AcpEvents that
 // the UI drains once per frame, and runs the initialize → session/new|load
 // handshake so the panel only has to wait for SessionReady.
+//
+// IMCODE_ACP_PROTOCOL=v1|auto|v2 picks the protocol (unset = v1, as before). On v2 the
+// same AcpEvents come out: the turn ends at an idle state_update, session/load is
+// session/resume with a replay, tool calls start at their first update.
 
 struct AcpToolCall {
     std::string id;
@@ -80,7 +86,7 @@ struct AcpEvent {
     double cost = -1;             // Usage: in the agent's currency, -1 = not reported
 };
 
-class AcpClient final : public acp::Client {
+class AcpClient final : public acp::Client, public acp::v2::Client {
 public:
     ~AcpClient() override;
 
@@ -169,8 +175,14 @@ private:
     void requestPermission(const acp::PermissionRequest& req) override;
     void agentStderr(const std::string& line) override;
     void agentExited() override;
+    // acp::v2::Client
+    void sessionUpdate(const acp::v2::SessionNotification& n) override;
+    void requestPermission(const acp::v2::PermissionRequest& req) override;
+    void cancelRequest(const acp::v2::CancelRequestNotification& n) override;
 
     void onInitialized(const acp::Response& r);
+    void sessionOpenedReady();
+    void pushText(AcpEvent::Type type, const std::string& messageId, const std::string& text, bool whole);
     void openSession();
     void handleAuthError(const acp::RpcError& err);
     void authenticateWith(const std::string& methodId);
@@ -196,6 +208,17 @@ private:
     size_t wireCount_ = 0;
 
     std::unique_ptr<acp::Connection> conn_;
+    acp::Protocol protocol_ = acp::Protocol::V1;
+    bool forceV1_ = false;                // a v1 agent refused the second initialize: v1 from now on
+    std::atomic<bool> v2_{false};         // the handshake picked v2
+    std::atomic<bool> restartV1_{false};  // set on the reader thread, done by tick()
+    bool restartingV1_ = false;
+    std::atomic<bool> replayPending_{false}, readyAfterReplay_{false}; // v2 resume with a replay
+    // v2, reader thread only: text already sent per message and per tool call, so upserts and
+    // full content resends turn into appends
+    std::map<std::string, std::string> sentText_, toolText_;
+    std::map<std::string, std::string> terminalTool_; // v2 terminal id → the tool call that shows it
+    std::vector<nlohmann::json> openPermissions_, withdrawn_; // under stateMutex_
     std::mutex stateMutex_; // guards events_, sessionId_, queued_
     nlohmann::json queued_; // prompt waiting for the session
     std::vector<AcpEvent> events_;

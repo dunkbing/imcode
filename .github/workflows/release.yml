@@ -4,7 +4,8 @@
 #   application .p12, base64), MACOS_CERTIFICATE_PASSWORD, NOTARY_KEY (an app store connect api key .p8,
 #   base64), NOTARY_KEY_ID, NOTARY_ISSUER. variables, optional: IMCODE_APPCAST_URL, IMCODE_UPDATE_KEY
 # - Linux: an AppImage for x86_64 and aarch64 (scripts/package-linux.sh). variable, optional: IMCODE_MANIFEST_URL
-# - Windows: a portable zip (no installer yet, so no auto-update there)
+# - Windows: a portable zip for x64 and arm64 (no installer yet, so no auto-update there)
+# - the core alone for another app to ship (dearsql): imcode-core-{linux-x86_64,linux-aarch64,macos-arm64}, imcode-core-windows-{x64,arm64}.zip
 name: release
 
 on:
@@ -117,6 +118,7 @@ jobs:
             -DIMCODE_UPDATE_KEY="${{ vars.IMCODE_UPDATE_KEY }}" $version
           cmake --build build-release -j 4 --target imcode-app
           spctl -a -vv build-release/ImCode.app
+          cp build-release/imcode-core build-release/imcode-core-macos-arm64 # the core alone, ad hoc signed: another app signs it as its own
 
       - name: Clean up
         if: always()
@@ -127,7 +129,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: imcode-macos-arm64
-          path: build-release/imcode-macos-arm64.zip
+          path: |
+            build-release/imcode-macos-arm64.zip
+            build-release/imcode-core-macos-arm64
 
   # ubuntu 22.04: the AppImage runs where glibc is 2.35 or newer
   linux:
@@ -205,8 +209,18 @@ jobs:
           name: imcode-linux-${{ matrix.arch }}
           path: dist/*
 
+  # x64 must pass; arm64 is new, so for now its failure does not hold back the release
   windows:
-    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2022
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.arch == 'arm64' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -217,12 +231,14 @@ jobs:
           version: ${{ env.ZIG_VERSION }}
 
       - uses: ilammy/msvc-dev-cmd@v1 # cl and the windows sdk on PATH, for ninja
+        with:
+          arch: ${{ matrix.arch }}
 
       - name: vcpkg cache
         uses: actions/cache@v4
         with:
           path: ~\AppData\Local\vcpkg\archives
-          key: vcpkg-x64-windows-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-${{ matrix.arch }}-windows-${{ hashFiles('vcpkg.json') }}
 
       - name: Build
         shell: pwsh
@@ -230,35 +246,55 @@ jobs:
           $archives = "$env:LOCALAPPDATA\vcpkg\archives"
           New-Item -ItemType Directory -Force $archives | Out-Null
           $env:VCPKG_BINARY_SOURCES = "clear;files,$archives,readwrite"
+          $vcpkg = $env:VCPKG_INSTALLATION_ROOT
+          if (-not $vcpkg -or -not (Test-Path "$vcpkg\scripts\buildsystems\vcpkg.cmake")) { # the arm image has none of its own
+            $vcpkg = "$env:RUNNER_TEMP\vcpkg"
+            git clone -q https://github.com/microsoft/vcpkg $vcpkg
+            & "$vcpkg\bootstrap-vcpkg.bat" -disableMetrics
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           $version = @()
           if ($env:GITHUB_REF -like "refs/tags/v*") { $version = @("-DIMCODE_VERSION=$($env:GITHUB_REF_NAME.Substring(1))") }
           cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release `
-            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
-            -DVCPKG_TARGET_TRIPLET=x64-windows @version
+            -DCMAKE_TOOLCHAIN_FILE="$vcpkg\scripts\buildsystems\vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=${{ matrix.arch }}-windows @version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build-release --target imcode
+          cmake --build build-release --target imcode imcode-core
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Package
         shell: pwsh
-        run: | # the exe and the dlls vcpkg copied beside it; it runs from any folder
+        run: |
+          # the c++ runtime goes in too: a machine without the visual c++ redistributable could not start them
+          $crt = "$env:VCToolsRedistDir\${{ matrix.arch }}\Microsoft.VC143.CRT\*.dll"
+          # the app: the exe and the dlls vcpkg copied beside it; it runs from any folder
           $dir = "dist\ImCode"
           New-Item -ItemType Directory -Force $dir | Out-Null
-          Copy-Item build-release\imcode.exe $dir
+          Copy-Item build-release\imcode.exe, build-release\imcode-core.exe $dir
           Copy-Item build-release\*.dll $dir
-          # the c++ runtime too: a machine without the visual c++ redistributable could not start it
-          Copy-Item "$env:VCToolsRedistDir\x64\Microsoft.VC143.CRT\*.dll" $dir
+          Copy-Item $crt $dir
           Get-ChildItem $dir | Format-Table Name, Length
-          # --stop exits before any window, from the zip's folder alone: proves the libraries load
+          # the core alone, for another app to ship (dearsql): the same dlls, no window
+          $core = "dist\imcode-core"
+          New-Item -ItemType Directory -Force $core | Out-Null
+          Copy-Item build-release\imcode-core.exe $core
+          Copy-Item build-release\*.dll $core
+          Copy-Item $crt $core
+          # --stop exits before any window, from the folder alone: proves the libraries load
           $env:IMCODE_DATA_DIR = (New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\smoke").FullName
-          $p = Start-Process -FilePath "$dir\imcode.exe" -ArgumentList "--stop" -Wait -PassThru -NoNewWindow
-          if ($p.ExitCode -ne 0) { Write-Error "imcode.exe --stop exited $($p.ExitCode)"; exit 1 }
-          Compress-Archive -Path $dir -DestinationPath dist\imcode-windows-x64.zip
+          foreach ($exe in "$dir\imcode.exe", "$core\imcode-core.exe") {
+            $p = Start-Process -FilePath $exe -ArgumentList "--stop" -Wait -PassThru -NoNewWindow
+            if ($p.ExitCode -ne 0) { Write-Error "$exe --stop exited $($p.ExitCode)"; exit 1 }
+          }
+          Compress-Archive -Path $dir -DestinationPath dist\imcode-windows-${{ matrix.arch }}.zip
+          Compress-Archive -Path "$core\*" -DestinationPath dist\imcode-core-windows-${{ matrix.arch }}.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: imcode-windows-x64
-          path: dist/imcode-windows-x64.zip
+          name: imcode-windows-${{ matrix.arch }}
+          path: |
+            dist/imcode-windows-${{ matrix.arch }}.zip
+            dist/imcode-core-windows-${{ matrix.arch }}.zip
 
   # one draft release with every download: published by hand after a look
   release:
@@ -276,7 +312,7 @@ jobs:
       - name: Checksums
         run: |
           cd dist
-          rm -f imcode-core-*
+          for arch in x86_64 aarch64; do mv "imcode-core-$arch" "imcode-core-linux-$arch"; done # the cores, for another app to ship
           sha256sum * > SHA256SUMS
 
       - uses: softprops/action-gh-release@v2
