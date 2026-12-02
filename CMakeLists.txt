@@ -51,6 +51,8 @@ if(APPLE)
 else()
     FetchContent_Declare(ghostty_vt URL ${GHOSTTY_VT_RELEASE}/libghostty-vt-1.0.0.tar.gz
         URL_HASH SHA256=4a6ef758be721923e1969e7b81b443dcc92d8dd3fb5a39600c03a8817a753676)
+    # its versions given, not read from git: inside our checkout git describe finds our tag and its build panics
+    set(GHOSTTY_ZIG_BUILD_FLAGS "-Dversion-string=1.4.1;-Dlib-version-string=1.0.0" CACHE STRING "" FORCE)
     FetchContent_MakeAvailable(ghostty_vt)
 endif()
 
