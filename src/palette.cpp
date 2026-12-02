@@ -356,9 +356,19 @@ void App::paletteDraw() {
                                 .width = ImGui::GetContentRegionAvail().x - addWidth -
                                          (browsing ? ImGui::GetStyle().ItemSpacing.x : 0),
                                 .flags = ImGuiInputTextFlags_EnterReturnsTrue});
-    if (fresh && browsing) { // the caret goes after the path, so the next key adds to it instead of replacing it
-        if (ImGuiInputTextState* st = ImGui::GetInputTextState(ImGui::GetActiveID())) {
-            st->SetSelection(st->TextLen, st->TextLen);
+    // the caret goes after the path, so the next key adds to it instead of replacing it. the field is active a frame
+    // after it is asked to be (and selects all then), so this waits for it, for a few frames at most
+    static int caretWait = 0;
+    if (fresh && browsing) {
+        caretWait = 6;
+    }
+    if (caretWait > 0) {
+        --caretWait;
+        if (ImGui::IsItemActive()) {
+            if (ImGuiInputTextState* st = ImGui::GetInputTextState(ImGui::GetActiveID())) {
+                st->SetSelection(st->TextLen, st->TextLen);
+                caretWait = 0;
+            }
         }
     }
     ImGui::PopID();
