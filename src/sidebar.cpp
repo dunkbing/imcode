@@ -162,7 +162,7 @@ void App::sidebar() {
             ImGui::TextColored(colors.subtext0, "%s", projectName.c_str());
         }
         const std::string when = ago(t.updatedAt);
-        const float whenX = at.x + width - ImGui::CalcTextSize(when.c_str()).x - 8;
+        const float whenX = at.x + width - ImGui::CalcTextSize(when.c_str()).x - 14;
         const float whenReserve = tree ? ImGui::CalcTextSize(when.c_str()).x + 14 + (t.pinnedAt ? ImGui::CalcTextSize(icon::thumbtack()).x + 6 : 0) : 0;
         auto drawWhen = [&] {
             if (t.pinnedAt) {
@@ -363,20 +363,20 @@ void App::sidebar() {
             if (rowHover) {
                 const float chevron = ImGui::GetStyle().FontSizeBase * 0.78f;
                 ImGui::PushFont(nullptr, chevron);
-                ImGui::SetCursorPos(ImVec2(at.x + width - 8 - chevron * 0.5f, at.y + 6 + (ImGui::GetStyle().FontSizeBase - chevron) * 0.5f));
+                ImGui::SetCursorPos(ImVec2(at.x + width - 14 - chevron * 0.5f, at.y + 6 + (ImGui::GetStyle().FontSizeBase - chevron) * 0.5f));
                 ImGui::TextColored(colors.overlay1, "%s", open ? icon::chevron_down() : icon::chevron_right());
                 ImGui::PopFont();
             }
-            ImGui::SetCursorPos(ImVec2(at.x + 10, at.y + 6));
+            ImGui::SetCursorPos(ImVec2(at.x + 8 + (badge.empty() ? std::max(0.0f, (16 - ImGui::CalcTextSize(icon).x) * 0.5f) : 1), at.y + 6)); // icons share one column, centred in it
             if (badge.empty()) {
                 ImGui::TextColored(colors.subtext0, "%s", icon);
             } else {
-                drawProjectBadge(ImGui::GetWindowDrawList(), ImVec2(screen.x + 10, std::floor(screen.y + (rowH - 14) * 0.5f)), badge, 14);
+                drawProjectBadge(ImGui::GetWindowDrawList(), ImVec2(screen.x + 9, std::floor(screen.y + (rowH - 14) * 0.5f)), badge, 14);
                 ImGui::Dummy(ImVec2(14, ImGui::GetTextLineHeight())); // an item for the name to share the line with
             }
-            ImGui::SameLine(at.x + 38);
+            ImGui::SameLine(at.x + 34);
             // a name that does not fit is cut in the middle; the whole of it is the tooltip
-            const float room = width - 38 - 30 - ImGui::CalcTextSize(right.c_str()).x;
+            const float room = width - 34 - 36 - ImGui::CalcTextSize(right.c_str()).x;
             std::string shown = name;
             for (size_t keep = name.size(); keep > 4 && ImGui::CalcTextSize(shown.c_str()).x > room;) {
                 --keep;
@@ -388,13 +388,13 @@ void App::sidebar() {
                 tip("%s", name.c_str());
             }
             if (!right.empty()) {
-                ImGui::SameLine(at.x + width - 30 - ImGui::CalcTextSize(right.c_str()).x);
+                ImGui::SameLine(at.x + width - 36 - ImGui::CalcTextSize(right.c_str()).x);
                 ImGui::TextColored(colors.overlay1, "%s", right.c_str());
             }
             ImGui::SetCursorPos(ImVec2(next.x, next.y - ImGui::GetStyle().ItemSpacing.y + 2));
             ImGui::Dummy(ImVec2(0, 0)); // imgui wants an item after a cursor move
             ImGui::PopID();
-            return std::pair{clicked, ImVec2(screen.x + width - 32, screen.y + rowH * 0.5f)}; // and where the link dot goes
+            return std::pair{clicked, ImVec2(screen.x + width - 36, screen.y + rowH * 0.5f)}; // and where the link dot goes
         };
         bool shownAny = false;
         for (const auto& host : hosts) {
