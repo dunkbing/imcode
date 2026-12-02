@@ -1,4 +1,4 @@
-// AcpClient against acp-cpp's echo agent: handshake, one prompt, the reply, the turn's end
+// AcpClient against acpp's echo agent: handshake, one prompt, the reply, the turn's end
 // (the agent echoes each word followed by a space)
 #include "acp_host/client.hpp"
 #include <cassert>
