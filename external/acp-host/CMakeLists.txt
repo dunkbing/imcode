@@ -17,6 +17,11 @@ add_library(acp_host STATIC
 )
 add_library(acp::host ALIAS acp_host)
 target_compile_features(acp_host PUBLIC cxx_std_20)
+# xcode 16's libc++ has std::stop_token only behind its experimental flag (ProcessRunner takes one)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 17)
+    target_compile_options(acp_host PUBLIC -fexperimental-library)
+    target_link_options(acp_host PUBLIC -fexperimental-library)
+endif()
 target_include_directories(acp_host PUBLIC include)
 target_link_libraries(acp_host PUBLIC acp::acp
                                PRIVATE httplib::httplib OpenSSL::SSL OpenSSL::Crypto)
