@@ -58,6 +58,8 @@ jobs:
   macos:
     needs: core-linux
     runs-on: macos-15
+    env: # without the signing secrets only the core is built (ad hoc signed; another app signs it): no unsigned app for users
+      SIGNED: ${{ secrets.MACOS_CERTIFICATE != '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -82,6 +84,7 @@ jobs:
           key: vcpkg-arm64-osx-${{ hashFiles('vcpkg.json') }}
 
       - name: Signing keychain
+        if: env.SIGNED == 'true'
         env:
           CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -103,7 +106,7 @@ jobs:
 
       - name: Build, sign, notarize
         env:
-          IMSHELL_NOTARY_KEY: ${{ runner.temp }}/notary.p8
+          NOTARY_FILE: ${{ runner.temp }}/notary.p8
           IMSHELL_NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
           IMSHELL_NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
         run: |
@@ -116,8 +119,13 @@ jobs:
             -DVCPKG_TARGET_TRIPLET=arm64-osx-release -DVCPKG_OVERLAY_TRIPLETS=cmake/triplets \
             -DIMCODE_UPDATER=ON -DIMCODE_APPCAST_URL="${{ vars.IMCODE_APPCAST_URL }}" \
             -DIMCODE_UPDATE_KEY="${{ vars.IMCODE_UPDATE_KEY }}" $version
-          cmake --build build-release -j 4 --target imcode-app
-          spctl -a -vv build-release/ImCode.app
+          if [ "$SIGNED" = true ]; then
+            export IMSHELL_NOTARY_KEY="$NOTARY_FILE"
+            cmake --build build-release -j 4 --target imcode-app
+            spctl -a -vv build-release/ImCode.app
+          else
+            cmake --build build-release -j 4 --target imcode-core
+          fi
           cp build-release/imcode-core build-release/imcode-core-macos-arm64 # the core alone, ad hoc signed: another app signs it as its own
 
       - name: Clean up
@@ -266,7 +274,9 @@ jobs:
         shell: pwsh
         run: |
           # the c++ runtime goes in too: a machine without the visual c++ redistributable could not start them
-          $crt = "$env:VCToolsRedistDir\${{ matrix.arch }}\Microsoft.VC143.CRT\*.dll"
+          # Microsoft.VC143.CRT, or another number in a newer visual studio
+          $crt = @(Get-ChildItem "$env:VCToolsRedistDir\${{ matrix.arch }}\Microsoft.VC*.CRT\*.dll")
+          if ($crt.Count -eq 0) { Write-Error "no c++ runtime under $env:VCToolsRedistDir\${{ matrix.arch }}"; exit 1 }
           # the app: the exe and the dlls vcpkg copied beside it; it runs from any folder
           $dir = "dist\ImCode"
           New-Item -ItemType Directory -Force $dir | Out-Null
