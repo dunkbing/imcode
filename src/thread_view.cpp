@@ -1220,8 +1220,9 @@ void App::composer(Thread& t, float width) {
         if (model) {
             choices(t, *model, filter);
         } else {
-            ImGui::TextColored(colors.overlay1, "%s",
-                               t.starting() ? "Loading models..." : "This agent offers no models");
+            ImGui::PushStyleColor(ImGuiCol_Text, colors.overlay1);
+            ImGui::TextWrapped("%s", t.starting() ? "Loading models..." : "This agent offers no models");
+            ImGui::PopStyleColor();
         }
         ImGui::EndChild();
         ImGui::SameLine();

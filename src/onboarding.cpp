@@ -656,6 +656,28 @@ void App::settingsDraw() {
     ImGui::PushFont(nullptr, 20.0f);
     ImGui::TextUnformatted("Settings");
     ImGui::PopFont();
+    // the search: it opens the first page that has the word, and dims the pages that do not
+    static char settingsFind[64] = "";
+    static const char* const words[5] = {"appearance theme color colour dark light palette", "agents agent claude codex gemini model permission default",
+                                         "machines machine ssh host remote server connect", "alerts alert notification notify sound bell",
+                                         "about version update license info"};
+    const auto pageHas = [&](int i) {
+        std::string want = settingsFind, have = words[i];
+        std::ranges::transform(want, want.begin(), [](unsigned char c) { return std::tolower(c); });
+        return want.empty() || have.find(want) != std::string::npos;
+    };
+    if (!narrow) {
+        ImGui::SameLine(0, 24);
+        ImGui::SetNextItemWidth(std::min(220.0f, ImGui::GetContentRegionAvail().x - button - 24));
+        if (ImGui::InputTextWithHint("##settingsFind", "Search settings", settingsFind, sizeof(settingsFind)) && !pageHas(settingsTab)) {
+            for (int i = 0; i < 5; ++i) {
+                if (pageHas(i)) {
+                    settingsTab = i;
+                    break;
+                }
+            }
+        }
+    }
     ImGui::SameLine();
     ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - button);
     bool close = imshell::IconButton(icon::xmark(), imshell::ButtonVariant::Secondary, ImVec2(button, button));
@@ -705,7 +727,7 @@ void App::settingsDraw() {
             }
             // the icon and the name each at their own column: the glyphs differ in width
             const float textY = at.y + (30 - ImGui::GetTextLineHeight()) / 2;
-            const ImU32 ink = ImGui::GetColorU32(settingsTab == i ? colors.text : colors.subtext0);
+            const ImU32 ink = ImGui::GetColorU32(!pageHas(i) ? colors.surface2 : settingsTab == i ? colors.text : colors.subtext0);
             ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + 10, textY), ink, pages[i].icon);
             ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + 38, textY), ink, pages[i].name);
         }
