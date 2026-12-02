@@ -1,0 +1,5 @@
+# a markdown table whose cells hold a word followed by inline code: the code stays on the word's line, wraps to the cell's left edge
+DEV="new"
+INPUT='24 click 700 380;25 type md |  | HLSL (your choice in DX-001) | GLSL |\n|---|---|---|\n| Lines for the example pair | 30 | 22 |\n| Why the difference | a `struct` with semantics, declared in both files | loose `in/out` variables, no struct |\n| Steps to reach Metal | `shadercross` (1 step) | `glslc` → SPIR-V → `shadercross` (2 steps) |\n| Tutorials | engines (Unity, Unreal), DirectX | LearnOpenGL, Shadertoy |\n| Pitfall | `main0` entry point | 3 GLSL flavours: Vulkan'"'"'s `gl_VertexIndex`, OpenGL'"'"'s `gl_VertexID`, and Shadertoy'"'"'s own setup |;60 key enter'
+FRAMES=140
+STABLE=30
