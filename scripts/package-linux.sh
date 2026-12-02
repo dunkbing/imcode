@@ -34,8 +34,9 @@ Exec=imcode %F
 Icon=imcode
 Categories=Development;
 DESKTOP
+cp assets/icon/imcode-256.png build-release/imcode.png # linuxdeploy matches the icon to Icon= by file name
 out="dist/ImCode-$arch.AppImage"
 APPIMAGE_EXTRACT_AND_RUN=1 OUTPUT="$out" LDAI_RUNTIME_FILE="$tools/runtime" "$tools/linuxdeploy" \
-    --appdir "$appdir" --desktop-file build-release/imcode.desktop --icon-file assets/icon/imcode-256.png --output appimage
+    --appdir "$appdir" --desktop-file build-release/imcode.desktop --icon-file build-release/imcode.png --output appimage
 sha256sum "$out" > "$out.sha256"
 echo "$out ($version)"
