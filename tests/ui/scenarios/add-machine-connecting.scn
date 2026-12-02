@@ -1,0 +1,5 @@
+# the same dialog while ssh tries a host that never answers: the status line animates, so no STABLE; the size matches idle (checked by hand)
+DEV="new"
+MACHINE="fake"
+INPUT="10 click 115 664;14 click 150 628;20 click 608 440;22 type x@10.255.255.1;26 click 850 440"
+FRAMES=50

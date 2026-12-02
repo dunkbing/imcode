@@ -123,10 +123,16 @@ Item* Thread::findTool(const std::string& id) {
 }
 
 bool Thread::starting() const {
+    if (link_) {
+        return view_.starting;
+    }
     return connectOp_.isRunning() || (acp_ && acp_->isRunning() && !acp_->isSessionReady());
 }
 
 std::string Thread::startStep() const {
+    if (link_) {
+        return view_.startStep;
+    }
     if (connectOp_.isRunning()) {
         return "Connecting to " + host;
     }
@@ -134,6 +140,9 @@ std::string Thread::startStep() const {
 }
 
 bool Thread::busy() const {
+    if (link_) {
+        return view_.busy;
+    }
     return uploadOp_.isRunning() || (connectOp_.isRunning() && !heldPrompt_.empty()) ||
            (acp_ && acp_->isRunning() && (acp_->isTurnActive() || (queued_ && starting())));
 }
@@ -146,6 +155,9 @@ bool Thread::needsAnswer() const {
 }
 
 bool Thread::ensureStarted() {
+    if (link_) {
+        return false; // the core runs the agent
+    }
     if (acp_ && acp_->isRunning()) {
         return true;
     }
@@ -207,6 +219,23 @@ bool Thread::ensureStarted() {
         }
         return false;
     }
+    // a thread nothing was ever sent in has a session the agent never saved: starting it fresh, not resuming ("Resource not found")
+    if (!sessionId.empty() && updatedAt == 0 && items.empty() && !acp_) {
+        sessionId.clear();
+    }
+    // one agent per session id on this machine: a second one resuming it would write its transcript too
+    if (host.empty() && !sessionId.empty()) {
+        std::string owner;
+        sessionLock_ = SessionLock::take(sessionId, owner);
+        if (!sessionLock_) {
+            trace::warn("core.session-owned", std::format("session={} by={}", sessionId.substr(0, 8), owner));
+            const std::string say = "This session is already open in another ImCode process (pid " + owner + "): continue it there.";
+            if (items.empty() || items.back().text != say) {
+                add({.kind = Item::Kind::Info, .text = say});
+            }
+            return false;
+        }
+    }
     // the agent replays the conversation it kept: ours would only double it
     replaying_ = !sessionId.empty();
     newSession_ = sessionId.empty();
@@ -216,6 +245,7 @@ bool Thread::ensureStarted() {
     }
     acp_ = std::make_unique<AcpClient>();
     acp_->setHistoryShown(keepHistory_); // the transcript is on screen: no replay wanted
+    reconnectWanted_ = false;
     traceStartedAt_ = trace::nowMs();
     trace::Span launch("agent.launch", std::format("{} {} history-shown={}", agentId, sessionId.empty() ? "new" : "resume", keepHistory_));
     // the host is connected by now: opening the channel is one round trip
@@ -255,6 +285,10 @@ namespace {
 }
 
 void Thread::open() {
+    if (link_) {
+        link_->call(linkId_, "thread.open", {});
+        return;
+    }
     trace::Span opened("thread.open", std::format("{} session={} items={}", cut(title, 24), sessionId.substr(0, 8), items.size()), 0);
     // a saved thread on this machine is shown from its transcript at once, like the agent's own cli;
     // the agent starts when it is needed (a message, the model picker, a slash command). others (a
@@ -343,7 +377,17 @@ bool Thread::watch() {
     const size_t tail = tailBytes_;
     if (!ec && size > tail) {
         watchOffset_ = size - tail;
-        add({.kind = Item::Kind::Info, .text = "Earlier messages are not shown.", .loadEarlier = true});
+        // big lines (attachments, request blobs) fill a file with few messages: say so only when some lie before the cut
+        bool earlier = true;
+        if (watchOffset_ <= 16u << 20) { // shortcut: past 16 MB assume there are some
+            std::string head(watchOffset_, '\0');
+            std::ifstream in(watchPath_, std::ios::binary);
+            in.read(head.data(), static_cast<std::streamsize>(head.size()));
+            earlier = head.find("\"type\":\"user\"") != std::string::npos || head.find("\"type\":\"assistant\"") != std::string::npos;
+        }
+        if (earlier) {
+            add({.kind = Item::Kind::Info, .text = "Earlier messages are not shown.", .loadEarlier = true});
+        }
     }
     watched.note(std::format("file={} size={} start-at={} read-limit={}", std::filesystem::path(watchPath_).filename().string(), ec ? 0 : size,
                              watchOffset_, tail));
@@ -361,13 +405,17 @@ void Thread::retireAgent() {
         return;
     }
     // shortcut: one detached thread per agent; an exit during the stop leaves the child to the os
-    std::thread([old = std::move(acp_)]() mutable {
+    std::thread([old = std::move(acp_), lock = std::move(sessionLock_)]() mutable {
         trace::Span stopped("agent.teardown", "", 50);
         old.reset();
     }).detach();
 }
 
 void Thread::release() {
+    if (link_) {
+        link_->call(linkId_, "thread.release", {});
+        return;
+    }
     trace::Span released("thread.release", std::format("{} watching={} agent={}", cut(title, 24), watching_, acp_ != nullptr), 5);
     if (watching_) {
         watching_ = false;
@@ -387,6 +435,10 @@ void Thread::release() {
 }
 
 void Thread::retryResume() {
+    if (link_) {
+        link_->call(linkId_, "thread.retryResume", {});
+        return;
+    }
     trace::act("agent-restart", "retry resume");
     retireAgent();
     replaying_ = false;
@@ -395,6 +447,10 @@ void Thread::retryResume() {
 }
 
 void Thread::startOver() {
+    if (link_) {
+        link_->call(linkId_, "thread.startOver", {});
+        return;
+    }
     trace::act("agent-restart", "start over in a new session");
     retireAgent();
     replaying_ = false;
@@ -405,6 +461,14 @@ void Thread::startOver() {
 }
 
 void Thread::wake() {
+    if (link_) { // asked at most once a second: the record says when the agent is up
+        const long long now = static_cast<long long>(trace::nowMs());
+        if (!view_.agentOn && !view_.starting && now - wakeAt_ > 1000) {
+            wakeAt_ = now;
+            link_->call(linkId_, "thread.wake", {});
+        }
+        return;
+    }
     if (watching_ && live_) {
         return; // another client is writing it: no agent of ours beside it
     }
@@ -415,6 +479,12 @@ void Thread::wake() {
 }
 
 void Thread::send(const std::string& text, const std::vector<std::string>& files) {
+    if (link_) {
+        if (!text.empty() || !files.empty()) {
+            link_->call(linkId_, "thread.send", {{"text", text}, {"files", files}});
+        }
+        return;
+    }
     if ((text.empty() && files.empty()) || (watching_ && live_)) { // another client is writing it
         return;
     }
@@ -422,7 +492,8 @@ void Thread::send(const std::string& text, const std::vector<std::string>& files
     // agent's replay of it is dropped
     leaveWatch();
     if (busy()) {
-        queue.push_back({text, files}); // a turn is running: this one goes after it
+        queue.push_back({text, files, static_cast<long long>(trace::nowMs())}); // a turn is running: this one goes after it
+        trace::event("queue.add", std::format("chars={} busy={} turn_active={} queued={}", text.size(), busy(), acp_ && acp_->isTurnActive(), queue.size()));
         ++revision_;
         return;
     }
@@ -447,7 +518,7 @@ void Thread::send(const std::string& text, const std::vector<std::string>& files
         title = text.empty() ? "Attachment" : text.substr(0, text.find('\n'));
     }
     errored = false;
-    trace::event("send", std::format("chars={} files={} agent={} starting={} busy={}", text.size(), files.size(),
+    trace::event("send.request", std::format("phase={} chars={} files={} agent={} starting={} busy={}", uploaded_.snapped ? "after-snapshot" : "first", text.size(), files.size(),
                                       acp_ ? "up" : "none", starting(), busy()));
     traceSentAt_ = trace::nowMs();
     updatedAt = ownWriteAt = std::time(nullptr);
@@ -557,6 +628,7 @@ void Thread::send(const std::string& text, const std::vector<std::string>& files
         turnBefore_.clear();
         snapOp_.start([host = host, cwd = cwd] { return Git::snapshot(host, cwd); });
     }
+    trace::event("send.dispatch", std::format("chars={} files={} ready={}", text.size(), files.size(), acp_->isSessionReady()));
     acp_->prompt(blocks); // held until the session is ready
 }
 
@@ -596,6 +668,10 @@ void Thread::setConfig(const std::string& id, const std::string& value) {
             option.currentValue = value;
         }
     }
+    if (link_) {
+        link_->call(linkId_, "thread.setOption", {{"id", id}, {"value", value}});
+        return;
+    }
     if (acp_ && acp_->isSessionReady()) {
         acp_->setConfigOption(id, value);
     } else {
@@ -603,8 +679,15 @@ void Thread::setConfig(const std::string& id, const std::string& value) {
     }
 }
 
-void Thread::cancel() {
+void Thread::cancel(const char* by) {
+    if (link_) {
+        trace::event("agent.cancel", std::format("by={} via=core", by));
+        link_->call(linkId_, "thread.cancel", {});
+        return;
+    }
+    trace::event("agent.cancel", std::format("by={} busy={} queued={}", by, busy(), queue.size()));
     trace::act("cancel", std::format("busy={} queued={}", busy(), queue.size()));
+    cancelAtMs_ = trace::nowMs();
     uploadDropped_ = uploadOp_.isRunning(); // the message waits for its files: not sent
     if (acp_) {
         acp_->cancelTurn();
@@ -612,14 +695,29 @@ void Thread::cancel() {
 }
 
 void Thread::sendNow(size_t queued) {
+    if (link_) {
+        link_->call(linkId_, "thread.sendNow", {{"index", queued}});
+        return;
+    }
     if (queued >= queue.size()) {
         return;
     }
     std::rotate(queue.begin(), queue.begin() + static_cast<std::ptrdiff_t>(queued),
                 queue.begin() + static_cast<std::ptrdiff_t>(queued) + 1);
     if (busy()) {
+        const Queued& first = queue.front();
+        if (acp_ && acp_->supportsSteering() && !steering_ && first.files.empty() && acp_->isTurnActive()) {
+            // keeps what the interrupted cycle did: better than a stop and a new prompt
+            steerPending_ = first;
+            steering_ = true;
+            queue.erase(queue.begin());
+            acp_->steer(json::array({acp::textBlock(steerPending_.text)}));
+            ++revision_;
+            return;
+        }
+        trace::event("queue.steer", std::format("mode=now result=unsupported agent={}", acp_ ? "up" : "none"));
         sendNow_ = true; // sent when the stop comes back
-        cancel();
+        cancel("send-now");
     } else { // left over from a stop: nothing to wait for
         const Queued waiting = queue.front();
         queue.erase(queue.begin());
@@ -628,6 +726,12 @@ void Thread::sendNow(size_t queued) {
 }
 
 void Thread::answerPermission(Item& item, const AcpPermissionOption& option) {
+    if (link_) {
+        link_->call(linkId_, "permission.answer", {{"index", &item - items.data()}, {"option", option.optionId}, {"prompt", item.permission.rpcId.dump()}});
+        item.answered = true;
+        item.choice = option.name;
+        return;
+    }
     if (acp_) {
         acp_->respondPermission(item.permission.rpcId, option.optionId);
     }
@@ -636,6 +740,12 @@ void Thread::answerPermission(Item& item, const AcpPermissionOption& option) {
 }
 
 void Thread::signIn(Item& item, const acp::AuthMethod& method) {
+    if (link_) {
+        link_->call(linkId_, "thread.signIn", {{"index", &item - items.data()}, {"method", method.id}});
+        item.answered = true;
+        item.choice = method.name;
+        return;
+    }
     item.answered = true;
     item.choice = method.name;
     if (!acp_) {
@@ -665,8 +775,12 @@ void Thread::signIn(Item& item, const acp::AuthMethod& method) {
     } else if (!def) {
         return;
     } else if (!host.empty() && !def->npmPackage.empty()) {
-        // on the host: whichever runner it has, as the agent itself is started there
-        command += "PATH=\"$HOME/.bun/bin:$HOME/.imcode/bun:$PATH\" bun x --bun " + quote(def->npmPackage);
+        // as the agent itself starts there (installed under ~/.imcode/agents; `bun x` cannot pick the executable on some hosts).
+        // without its leading exec: the shell stays, so the exit code can be read
+        command += Remote::agentCommand(*def, cwd, method.args).substr(5);
+        terminalCommand = command;
+        item.terminalSignIn = true;
+        return;
     } else if (!host.empty()) {
         for (const auto& part : def->runCmd) {
             command += quote(part) + " ";
@@ -695,7 +809,13 @@ void Thread::signIn(Item& item, const acp::AuthMethod& method) {
 }
 
 void Thread::continueAfterTerminalSignIn(Item& item) {
+    if (link_) {
+        item.terminalSignIn = false;
+        link_->call(linkId_, "thread.continueSignIn", {{"index", &item - items.data()}});
+        return;
+    }
     item.terminalSignIn = false;
+    signedIn_ = true;
     if (acp_) {
         acp_->retrySession();
     }
@@ -765,6 +885,9 @@ void Thread::noticeElsewhere() {
 }
 
 void Thread::poll() {
+    if (link_) {
+        return; // the core polls
+    }
     snapOp_.check([this](std::string tree) { turnBefore_ = std::move(tree); });
     changesOp_.check([this](std::optional<Item> item) {
         if (item) {
@@ -891,6 +1014,19 @@ void Thread::poll() {
                 changed_ = true;
             }
             acp_->listSessions();
+            if (std::exchange(signedIn_, false) && heldUser_.empty()) {
+                // the message that met the expired login is asked again, not shown twice
+                // shortcut: its text only; attachments are not resent
+                const auto last = std::ranges::find_if(items.rbegin(), items.rend(), [](const Item& i) {
+                    return i.kind != Item::Kind::Error && i.kind != Item::Kind::Info && i.kind != Item::Kind::Auth;
+                });
+                if (last != items.rend() && last->kind == Item::Kind::User) {
+                    acp_->prompt(json::array({acp::textBlock(last->text)}));
+                } else {
+                    add({.kind = Item::Kind::Info, .text = "Signed in."});
+                    next = true; // nothing to ask again: what was queued goes now
+                }
+            }
             if (!heldUser_.empty()) {
                 add({.kind = Item::Kind::User, .text = std::exchange(heldUser_, {})});
             }
@@ -1011,15 +1147,46 @@ void Thread::poll() {
             errored = true;
             break;
         }
-        case AcpEvent::Type::Exited:
-            if (!ev.text.empty()) { // why it died, as the agent put it
-                errored = true;
-                add({.kind = Item::Kind::Error, .text = ev.text});
+        case AcpEvent::Type::Exited: {
+            // the agent's startup timing and debug lines ride in its stderr: they are not errors
+            std::vector<std::string> real;
+            for (size_t from = 0; from < ev.text.size();) {
+                const size_t to = std::min(ev.text.find('\n', from), ev.text.size());
+                const std::string line = ev.text.substr(from, to - from);
+                from = to + 1;
+                if (!line.empty() && !line.starts_with("[session/") && line.find("durationMs=") == std::string::npos) {
+                    real.push_back(line);
+                }
             }
-            add({.kind = Item::Kind::Info, .text = "Agent exited. The next message restarts it."});
+            const bool cancelled = cancelAtMs_ > 0 && trace::nowMs() - cancelAtMs_ < 10000;
+            const bool lost = !host.empty() && !Ssh::connected(host);
+            const char* reason = cancelled ? "cancel" : lost ? "disconnect" : "crash";
+            trace::warn("agent.exit", std::format("reason={} host={} code=n/a real_lines={}", reason, host.empty() ? "local" : host, real.size()));
+            bool authLine = false;
+            std::string text, details;
+            for (size_t i = 0; i < real.size(); ++i) {
+                authLine = authLine || real[i].find("uth") != std::string::npos;
+                if (i < 2) {
+                    text += (text.empty() ? "" : "\n") + real[i];
+                }
+                details += (details.empty() ? "" : "\n") + real[i];
+            }
+            if (!cancelled && !lost && !real.empty()) { // a real crash: a short card, the rest behind a toggle
+                if (const AcpAgentDef* def = AcpAgents::find(agentId); def && authLine) {
+                    text += "\n" + def->authHint;
+                }
+                errored = true;
+                add({.kind = Item::Kind::Error, .text = std::move(text), .details = real.size() > 2 ? std::move(details) : ""});
+            }
+            add({.kind = Item::Kind::Info,
+                 .text = cancelled ? "Stopped. The next message restarts it."
+                         : lost    ? "Disconnected. The next message reconnects."
+                                   : "Agent exited. The next message restarts it."});
+            reconnectWanted_ = lost && !cancelled; // the link came back: the agent starts again by itself (Thread::wantsReconnect)
             gone = true;
             exited = true;
             break;
+        }
         case AcpEvent::Type::Usage:
             contextUsed = ev.used;
             contextSize = ev.size;
@@ -1054,17 +1221,46 @@ void Thread::poll() {
                 changed_ = true; // saved with the list: the next new thread starts from it
             }
             break;
+        case AcpEvent::Type::SteerResult: {
+            const Queued steered = std::exchange(steerPending_, {});
+            const bool was = std::exchange(steering_, false);
+            trace::event("queue.steer", std::format("mode=now result={} {}", ev.text == "injected" ? "ok" : ev.text == "promptRequired" ? "idle" : ev.text == "unsupported" ? "unsupported" : "error", cut(ev.reason, 120)));
+            if (!was) {
+                break;
+            }
+            if (ev.text == "injected") {
+                add({.kind = Item::Kind::User, .text = steered.text}); // where it went in: between the steps
+                errored = false;
+            } else if (ev.text == "promptRequired") {
+                queue.insert(queue.begin(), steered); // no turn was running: an ordinary send
+                next = true;
+            } else {
+                add({.kind = Item::Kind::Info, .text = "The agent could not take it mid-turn: stopping the turn instead."});
+                queue.insert(queue.begin(), steered);
+                sendNow_ = true;
+                cancel("send-now");
+            }
+            break;
+        }
         case AcpEvent::Type::Commands:
             commands = std::move(ev.commands);
             break;
         }
     }
-    if (next && !gone && !queue.empty() && !busy()) {
+    flushPending_ = (flushPending_ || next) && !queue.empty();
+    if (next && flushPending_ && (gone || busy())) { // why a queued message did not go now
+        trace::event("queue.hold", std::format("reason={} queued={}", gone ? "agent-gone" : "busy", queue.size()));
+    }
+    if (flushPending_ && !gone && !queue.empty() && !busy()) {
+        flushPending_ = false;
         const Queued waiting = queue.front();
         queue.erase(queue.begin());
+        trace::event("queue.flush", std::format("reason=turn-ended waited_ms={:.0f} left={}", waiting.at ? trace::nowMs() - static_cast<double>(waiting.at) : 0.0, queue.size()));
         send(waiting.text, waiting.files);
+        AcpHost::wake(); // a frame now: the next turn does not wait for an input event
     }
     if (gone) {
+        flushPending_ = false;
         retireAgent();
         replaying_ = false;
         keepHistory_ = exited && !sessionId.empty() && !items.empty(); // resumed later without replaying 400 messages
@@ -1079,4 +1275,125 @@ void Thread::poll() {
     }
     follow();
     noticeElsewhere();
+}
+
+void Thread::applyRecord(const nlohmann::json& r) {
+    auto take = [&](const char* key, auto& to) {
+        if (r.contains(key)) {
+            to = r[key].get<std::remove_reference_t<decltype(to)>>();
+        }
+    };
+    take("title", title);
+    take("renamed", renamed);
+    take("archived", archived);
+    take("pinned", pinnedAt);
+    take("cwd", cwd);
+    take("root", root);
+    take("session", sessionId);
+    take("updated", updatedAt);
+    take("errored", errored);
+    take("worktree", wantWorktree);
+    take("contextUsed", contextUsed);
+    take("contextSize", contextSize);
+    take("cost", cost);
+    take("unread", unread);
+    if (r.contains("queue")) {
+        queue.clear();
+        for (const auto& q : r["queue"]) {
+            queue.push_back({q.get<std::string>(), {}});
+        }
+    }
+    if (r.contains("config")) {
+        config = acp::configOptionsFromJson(r["config"]);
+    }
+    if (r.contains("commands")) {
+        commands.clear();
+        for (const auto& c : r["commands"]) {
+            commands.push_back({c.value("name", ""), c.value("description", ""), c.value("hint", "")});
+        }
+    }
+    if (r.contains("terminalCommand") && !r["terminalCommand"].get<std::string>().empty()) {
+        terminalCommand = r["terminalCommand"].get<std::string>();
+    }
+    take("busy", view_.busy);
+    take("starting", view_.starting);
+    take("replaying", view_.replaying);
+    take("agentOn", view_.agentOn);
+    take("following", view_.following);
+    take("watching", view_.watching);
+    take("newSession", view_.newSession);
+    take("reconnecting", view_.reconnecting);
+    take("loadingHistory", view_.loadingHistory);
+    take("startStep", view_.startStep);
+}
+
+void Thread::applyItems(size_t from, std::vector<Item> list) {
+    items.resize(std::min(from, items.size()));
+    for (auto& item : list) {
+        items.push_back(std::move(item));
+    }
+    ++revision_;
+}
+
+void Thread::rename(const std::string& to) {
+    title = to;
+    renamed = true;
+    changed_ = true;
+    if (link_) {
+        link_->call(linkId_, "thread.rename", {{"title", to}});
+    }
+}
+
+void Thread::setPinned(bool on) {
+    pinnedAt = on ? static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()) : 0;
+    changed_ = true;
+    if (link_) {
+        link_->call(linkId_, "thread.pin", {{"pinned", on}});
+    }
+}
+
+void Thread::setArchived(bool on) {
+    archived = on;
+    if (on) {
+        pinnedAt = 0; // archiving unpins
+    }
+    changed_ = true;
+    if (link_) {
+        link_->call(linkId_, "thread.archive", {{"archived", on}});
+    }
+}
+
+void Thread::markRead() {
+    if (unread) {
+        unread = false;
+        if (link_) {
+            link_->call(linkId_, "thread.read", {});
+        }
+    }
+}
+
+void Thread::dropQueued(size_t index) {
+    if (index < queue.size()) {
+        queue.erase(queue.begin() + static_cast<std::ptrdiff_t>(index));
+        if (link_) {
+            link_->call(linkId_, "thread.dropQueued", {{"index", index}});
+        }
+    }
+}
+
+void Thread::setWorktree(bool on) {
+    wantWorktree = on;
+    if (link_) {
+        link_->call(linkId_, "thread.setWorktree", {{"value", on}});
+    }
+}
+
+void Thread::requestRemove() {
+    if (link_) {
+        link_->call(linkId_, "thread.remove", {});
+    }
+}
+
+bool Thread::wantsReconnect() const {
+    return !link_ && reconnectWanted_ && !acp_ && !host.empty() && Ssh::connected(host);
 }

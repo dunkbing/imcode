@@ -1,0 +1,7 @@
+# the machine list: names in full, a fixed column for the link dot (grey not tried, red failed with Retry), a check on the working one
+DEV="new;link:dunkbing@bing-mini-m2=failed:Connection refused"
+MACHINES='"dunkbing@bing-mini-m2","binhbui@bing-mini-m4","opc@129.150.46.134"'
+PROJECTS='[{"host":"","cwd":"@DIR@"},{"host":"dunkbing@bing-mini-m2","cwd":"/srv/a"},{"host":"binhbui@bing-mini-m4","cwd":"/srv/b"},{"host":"opc@129.150.46.134","cwd":"/srv/c"}]'
+INPUT="10 click 115 664"
+FRAMES=40
+EXPECT='ssh.state  dunkbing@bing-mini-m2 failed reason=Connection refused'

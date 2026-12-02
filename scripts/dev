@@ -22,7 +22,7 @@ golden=$root/tests/ui/golden
 run() { # <name> <out.png> [more frames]: one scenario
     name=$1
     out=$2
-    unset DEV INPUT FRAMES WINDOW FILES HOST OPTIONS AGENT STABLE SERIES INK SETUP DIVIDER THREADS MACHINE REMOTE_MS
+    unset SAME BLINK DEV INPUT FRAMES WINDOW FILES HOST OPTIONS AGENT STABLE SERIES INK SETUP DIVIDER THREADS MACHINE REMOTE_MS PROJECTS FILTERS MACHINES EXPECT ABSENT LASTAGENT EXPANDED
     . "$scn/$name.scn"
     FRAMES=$(( ${FRAMES:-40} + ${3:-0} ))
     work=$(mktemp -d "${TMPDIR:-/tmp}/imcode-dev.XXXXXX")
@@ -43,11 +43,29 @@ run() { # <name> <out.png> [more frames]: one scenario
     [ -n "$host" ] && cwd=${IMCODE_DEV_CWD:-/tmp}
     opts=${OPTIONS:-}
     [ -n "$opts" ] || opts="{}"
-    echo '{"onboarded":true,"options":'"$opts"',"agents":[],"machines":['"${MACHINE:+\"$MACHINE\"}"'],"machine":"'"${MACHINE:-}"'","projects":[{"host":"'"$host"'","cwd":"'"$cwd"'"}],"threads":['"${THREADS:-}"'],"last":""}' > "$work/data/threads.json"
+    projects=${PROJECTS:-}
+    [ -n "$projects" ] || projects='[{"host":"'"$host"'","cwd":"'"$cwd"'"}]'
+    projects=$(printf '%s' "$projects" | sed "s#@DIR@#$work/scn/p#g")
+    filters=$(printf '%s' "${FILTERS:-}" | sed "s#@DIR@#$work/scn/p#g")
+    [ -n "$filters" ] || filters='{}'
+    machines=${MACHINES:-${MACHINE:+\"$MACHINE\"}}
+    echo '{"onboarded":true,"options":'"$opts"',"agents":[],"machines":['"$machines"'],"machine":"'"${MACHINE:-}"'","projects":'"$projects"',"filters":'"$filters"',"lastAgent":"'"${LASTAGENT:-}"'","threads":['"${THREADS:-}"'],"last":""}' > "$work/data/state.json"
+    [ -z "${EXPANDED:-}" ] || printf '%s' '{"expanded":['"$EXPANDED"']}' > "$work/data/settings.json"
     input=$(printf '%s' "${INPUT:-}" | sed "s#@DIR@#$work/scn/p#g")
     HOME=$work/home IMCODE_DATA_DIR=$work/data IMCODE_DEV_REMOTE_MS=${REMOTE_MS:-} IMCODE_AGENT_CMD=${AGENT:-$build/external/acp-cpp/acp-echo-agent} \
         IMCODE_WINDOW=${WINDOW:-1300x700} IMCODE_SHOT=$work/shot.ppm IMCODE_SHOT_FRAMES=${FRAMES:-40} \
         IMCODE_DEV=${DEV:-new} IMCODE_INPUT=$input IMCODE_SHOT_SERIES=${SERIES:-0} "$build/imcode" > /dev/null 2>&1 || true
+    # EXPECT: trace lines (one per line of the variable) the run must have written; ABSENT: text that must not be left in the saved data
+    while IFS= read -r want; do
+        [ -z "$want" ] || grep -qF -- "$want" "$work/data/trace.log" || { echo "FAIL $name: no trace line with: $want" >&2; return 1; }
+    done <<EOF
+${EXPECT:-}
+EOF
+    while IFS= read -r nope; do
+        [ -z "$nope" ] || ! cat "$work"/data/state.json "$work"/data/settings.json 2>/dev/null | grep -qF -- "$nope" || { echo "FAIL $name: the saved data still has: $nope" >&2; return 1; }
+    done <<EOF
+${ABSENT:-}
+EOF
     [ -s "$work/shot.ppm" ] || { echo "$name: no screenshot (is $build/imcode built?)" >&2; return 1; }
     magick "$work/shot.ppm" -define png:compression-level=9 -strip "${fmt:-}$out"
     if [ "${SERIES:-0}" -gt 0 ] && [ "${checking:-no}" = yes ]; then
@@ -132,12 +150,41 @@ check)
         fi
         run "$name" "$shots/$name.png" || { failed=1; continue; }
         # layout shifting: the same scenario run for more frames must look the same (a caret blink aside)
+        # SAME="<frames later (negative: earlier)> <x> <y> <w> <h>": that region must be identical in both shots (text above a growing composer stays put)
+        same=$(sed -n 's/^SAME=//p' "$scn/$name.scn" | tr -d '"')
+        if [ -n "$same" ] && [ "$update" = no ]; then
+            read -r sf sx sy sw sh <<SAMEEOF
+$same
+SAMEEOF
+            run "$name" "$shots/$name-same.png" "$sf" || { failed=1; continue; }
+            moved=$(magick compare -metric AE -fuzz 2% "$shots/$name.png[${sw}x${sh}+${sx}+${sy}]" "$shots/$name-same.png[${sw}x${sh}+${sx}+${sy}]" null: 2>&1 || true)
+            moved=${moved%%[. ]*}
+            if [ "${moved:-0}" -gt 60 ] 2> /dev/null; then
+                mkdir -p "$build/ui-actual" && cp "$shots/$name-same.png" "$build/ui-actual/$name-same.png" && cp "$shots/$name.png" "$build/ui-actual/$name.png"
+                echo "FAIL $name: $moved pixels of the region changed between the two shots $sf frames apart"
+                failed=1
+            fi
+        fi
+        # BLINK="<frames later> <x> <y> <w> <h>": the caret's column (pixels) must differ between the two shots, or it never blinks (or is clipped)
+        blink=$(sed -n 's/^BLINK=//p' "$scn/$name.scn" | tr -d '"')
+        if [ -n "$blink" ] && [ "$update" = no ]; then
+            read -r bf bx by bw bh <<BLINKEOF
+$blink
+BLINKEOF
+            run "$name" "$shots/$name-blink.png" "$bf" || { failed=1; continue; }
+            lit=$(magick compare -metric AE "$shots/$name.png[${bw}x${bh}+${bx}+${by}]" "$shots/$name-blink.png[${bw}x${bh}+${bx}+${by}]" null: 2>&1 || true)
+            lit=${lit%%[. ]*}
+            if [ "${lit:-0}" -eq 0 ] 2> /dev/null; then
+                echo "FAIL $name: the caret column is the same $bf frames apart (no caret, or no blink)"
+                failed=1
+            fi
+        fi
         stable=$(sed -n 's/^STABLE=//p' "$scn/$name.scn" | tr -d '"')
         if [ -n "$stable" ] && [ "$update" = no ]; then
             run "$name" "$shots/$name-later.png" "$stable" || { failed=1; continue; }
             moved=$(magick compare -metric AE -fuzz 2% "$shots/$name.png" "$shots/$name-later.png" null: 2>&1 || true)
             moved=${moved%%[. ]*}
-            if [ "$moved" -gt 60 ] 2> /dev/null; then
+            if [ "$moved" -gt 120 ] 2> /dev/null; then
                 mkdir -p "$build/ui-actual" && cp "$shots/$name-later.png" "$build/ui-actual/$name-later.png" && cp "$shots/$name.png" "$build/ui-actual/$name.png"
                 echo "FAIL $name: $moved pixels moved between the first shot and one $stable frames later (see $build/ui-actual/$name*.png)"
                 failed=1

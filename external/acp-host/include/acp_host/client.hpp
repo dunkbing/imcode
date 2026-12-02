@@ -62,6 +62,7 @@ struct AcpEvent {
         Permission,
         AuthRequired, // authMethods = what the agent accepts; answer with authenticate()
         TurnEnded,    // text = stopReason
+        SteerResult,  // the answer to steer(): text = outcome (injected, promptRequired, ...), reason = the error when it failed
         Error,        // text = message
         Exited,       // agent process died; text = its last stderr lines
     };
@@ -129,6 +130,12 @@ public:
     // send a user prompt (array of ACP content blocks). before the session is ready the
     // prompt is held and sent as soon as it opens (one at a time: a second replaces it)
     void prompt(const nlohmann::json& contentBlocks);
+    // the agent takes a follow-up into the running turn (_session/steering): it interrupts what it is doing.
+    // the answer comes as a SteerResult event
+    [[nodiscard]] bool supportsSteering() const {
+        return steering_;
+    }
+    void steer(const nlohmann::json& contentBlocks);
     void cancelTurn();
     // the agent's sessions for this folder (the first page), as a Sessions event. nothing
     // happens when the agent cannot list them
@@ -205,6 +212,7 @@ private:
     bool authTried_ = false;
     std::string preferredAuth_; // method id remembered from the last successful sign-in
     std::atomic<bool> loadSession_{false};
+    std::atomic<bool> steering_{false};
     std::atomic<bool> resumeSession_{false}; // the agent can reopen a session without replaying it
     std::chrono::steady_clock::time_point launchedAt_{}, sessionAskedAt_{}; // for the timing log
     std::atomic<bool> historyShown_{false};  // the host already shows the conversation: no replay wanted

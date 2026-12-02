@@ -1,7 +1,12 @@
-# writes a file as a C array (-DIN=<file, or empty> -DOUT=<source> -DNAME=<symbol>): NAME and NAMESize
+# writes a file as a C array (-DIN=<file, or empty> -DOUT=<source> -DNAME=<symbol> [-DGZIP=1]): NAME and NAMESize
+# GZIP: the bytes are stored gzip-compressed (the consumer inflates them)
 set(body "0")
 set(size 0)
 if(IN AND EXISTS "${IN}")
+    if(GZIP)
+        file(ARCHIVE_CREATE OUTPUT "${OUT}.gz" PATHS "${IN}" FORMAT raw COMPRESSION GZip COMPRESSION_LEVEL 9)
+        set(IN "${OUT}.gz")
+    endif()
     file(READ "${IN}" hex HEX)
     string(LENGTH "${hex}" hexLength)
     math(EXPR size "${hexLength} / 2")

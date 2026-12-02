@@ -1,4 +1,6 @@
+#include "tip.hpp"
 #include "app.hpp"
+#include <cmath>
 #include "imshell/spinner.hpp"
 #include "home.hpp"
 #include "remote.hpp"
@@ -8,7 +10,9 @@
 #include "trace.hpp"
 
 #include "imshell/clipboard.hpp"
+#include "paste.hpp"
 #include "imshell/image.hpp"
+#include "imshell/native_menu.hpp"
 #include "imshell/frames.hpp"
 #include "imshell/shortcut_key.hpp"
 #include <fstream>
@@ -20,6 +24,7 @@
 #include "imshell/file_dialog.hpp"
 #include "imshell/components.hpp"
 #include "colors.hpp"
+#include "rank.hpp"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -89,7 +94,7 @@ namespace {
         ImGui::TextUnformatted(shown.c_str());
         if (chosen) {
             ImGui::SetCursorPos(ImVec2(at.x + width - 24, at.y + 4));
-            ImGui::TextColored(colors.blue, ICON_FA_CHECK);
+            ImGui::TextColored(colors.blue, "%s", icon::check());
         }
         // imgui wants an item after a cursor move; placed so it adds no second row gap
         ImGui::SetCursorPos(ImVec2(next.x, next.y - ImGui::GetStyle().ItemSpacing.y));
@@ -158,12 +163,12 @@ bool App::toolGroupRow(Thread& t, size_t from, size_t to, float width, bool show
     const bool clicked = ImGui::Selectable("##group", false, 0, ImVec2(width, ImGui::GetTextLineHeight() + 10));
     // the chevron in a slot of its own width: the open and shut ones differ, the text stays put
     const ImVec2 at = ImGui::GetItemRectMin();
-    const float slot = ImGui::CalcTextSize(ICON_FA_CHEVRON_RIGHT).x;
-    const float down = ImGui::CalcTextSize(ICON_FA_CHEVRON_DOWN).x;
+    const float slot = ImGui::CalcTextSize(icon::chevron_right()).x;
+    const float down = ImGui::CalcTextSize(icon::chevron_down()).x;
     const float y = at.y + (ImGui::GetItemRectSize().y - ImGui::GetTextLineHeight()) * 0.5f;
     const ImU32 tone = ImGui::GetColorU32(failed > 0 ? colors.peach : colors.overlay1);
     const float slotWidth = std::max(slot, down);
-    const char* chevron = shown ? ICON_FA_CHEVRON_DOWN : ICON_FA_CHEVRON_RIGHT;
+    const char* chevron = shown ? icon::chevron_down() : icon::chevron_right();
     ImDrawList* draw = ImGui::GetWindowDrawList();
     draw->AddText(ImVec2(at.x + 4 + (slotWidth - ImGui::CalcTextSize(chevron).x) * 0.5f, y), tone, chevron);
     draw->AddText(ImVec2(at.x + 4 + slotWidth + 10, y), tone, label.c_str());
@@ -189,7 +194,7 @@ bool App::diffBlock(const std::string& path, int added, int removed, const std::
                       ImGuiWindowFlags_HorizontalScrollbar);
     ImGui::PopStyleVar();
     // the file: click to read it in the viewer
-    const std::string label = std::string(ICON_FA_FILE "  ") + path;
+    const std::string label = std::string(icon::label(icon::file(), "  ").c_str()) + path;
     ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
     clicked = ImGui::Selectable(label.c_str(), false, 0, ImGui::CalcTextSize(label.c_str()));
     ImGui::PopStyleColor();
@@ -265,6 +270,21 @@ bool App::diffBlock(const std::string& path, int added, int removed, const std::
     return clicked;
 }
 
+// how a file is named in the text: spaces break the mention, so the name is quoted (an agent that reads escapes gets those)
+static std::string mentionOf(const std::string& agentId, const std::string& file) {
+    if (file.find(' ') == std::string::npos) {
+        return "@" + file;
+    }
+    if (agentId.starts_with("gemini")) {
+        std::string out = "@";
+        for (const char c : file) {
+            out += c == ' ' ? std::string("\\ ") : std::string(1, c);
+        }
+        return out;
+    }
+    return "@\"" + file + "\"";
+}
+
 void App::transcriptItem(Thread& t, Item& it, int index, float width) {
     const Colors colors = themeColors();
     ImGui::PushID(index);
@@ -294,14 +314,23 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
         ImGui::Dummy(ImVec2(width, it.files.empty() ? Theme::Spacing::M : 2));
         // what went with it, under the bubble at the right
         for (const auto& file : it.files) {
-            const std::string label = std::string(ICON_FA_PAPERCLIP "  ") + file;
+            const std::string label = std::string(icon::label(icon::paperclip(), "  ").c_str()) + file;
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + width - ImGui::CalcTextSize(label.c_str()).x);
             ImGui::TextColored(colors.overlay1, "%s", label.c_str());
         }
         break;
     }
     case Item::Kind::Assistant:
-        imshell::Markdown::Render(it.text, std::format("m{}", index));
+        markdownHost = t.host;
+        {
+            // a link shows the hand only while it would open (the shortcut key held, or a touch): a plain click selects text
+            const ImGuiMouseCursor before = ImGui::GetMouseCursor();
+            imshell::Markdown::Render(it.text, std::format("m{}", index));
+            if (before != ImGuiMouseCursor_Hand && ImGui::GetMouseCursor() == ImGuiMouseCursor_Hand && !imshell::ShortcutKeyDown() &&
+                ImGui::GetIO().MouseSource != ImGuiMouseSource_TouchScreen) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
+            }
+        }
         break;
     case Item::Kind::Thought:
         ImGui::PushStyleColor(ImGuiCol_Text, colors.overlay1);
@@ -358,13 +387,13 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
             ImGui::PushStyleColor(ImGuiCol_Text, colors.overlay1);
             ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
-            if (ImGui::SmallButton(ICON_FA_ARROW_UP_RIGHT_FROM_SQUARE)) {
+            if (ImGui::SmallButton(icon::arrow_up_right_from_square())) {
                 showFile(it.toolPath);
             }
             ImGui::PopStyleVar();
             ImGui::PopStyleColor(2);
             if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Open %s", it.toolPath.c_str());
+                tip("Open %s", it.toolPath.c_str());
             }
         }
         ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + rowHeight));
@@ -395,7 +424,7 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
             const bool done = entry.status == "completed";
             const bool doing = entry.status == "in_progress";
             ImGui::TextColored(done ? colors.green : doing ? colors.yellow : colors.overlay0, "%s",
-                               done ? ICON_FA_CIRCLE_CHECK : doing ? ICON_FA_CIRCLE_HALF_STROKE : ICON_FA_CIRCLE);
+                               done ? icon::circle_check() : doing ? icon::circle_half_stroke() : icon::circle());
             ImGui::SameLine(0, 10);
             ImGui::PushStyleColor(ImGuiCol_Text, done ? colors.subtext0 : colors.text);
             ImGui::TextWrapped("%s", entry.content.c_str());
@@ -429,7 +458,15 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
         if (it.answered) {
             ImGui::TextColored(colors.subtext0, "-> %s", it.choice.c_str());
             if (it.terminalSignIn) {
-                ImGui::TextWrapped("Finish signing in in the terminal below, then continue.");
+                if (t.signInExit != 0) { // the command ended with an error: what it printed is in the terminal
+                    ImGui::TextColored(colors.red, "Sign-in did not complete (exit %d). See the terminal below.", t.signInExit);
+                    if (imshell::SmallButton("Retry", imshell::ButtonVariant::Primary)) {
+                        t.terminalCommand = t.signInCommand;
+                    }
+                    ImGui::SameLine(0, Theme::Spacing::S);
+                } else {
+                    ImGui::TextWrapped("Finish signing in in the terminal below; it continues by itself.");
+                }
                 if (imshell::SmallButton("Continue", imshell::ButtonVariant::Primary)) {
                     t.continueAfterTerminalSignIn(it);
                 }
@@ -464,6 +501,19 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
         break;
     case Item::Kind::Error:
         ui::Callout("Error", it.text.c_str(), ui::Tone::Danger);
+        if (!it.details.empty()) { // the agent's own lines: a fixed box, so opening it moves nothing else
+            bool& shown = *ImGui::GetStateStorage()->GetBoolRef(ImGui::GetID("##details"));
+            if (imshell::SmallButton(shown ? "Hide details##d" : "Show details##d", imshell::ButtonVariant::Secondary)) {
+                shown = !shown;
+            }
+            if (shown) {
+                ImGui::BeginChild("##detailsbox", ImVec2(0, ImGui::GetTextLineHeightWithSpacing() * 6), ImGuiChildFlags_Borders);
+                ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
+                ImGui::TextWrapped("%s", it.details.c_str());
+                ImGui::PopStyleColor();
+                ImGui::EndChild();
+            }
+        }
         if (it.resumeChoice && !it.answered) {
             if (imshell::Button("Try again", imshell::ButtonVariant::Primary)) {
                 it.answered = true;
@@ -478,7 +528,7 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
         break;
     case Item::Kind::TurnChanges: {
         // what the turn did to the folder: click for the files and their diffs
-        const std::string label = std::format("{}  {} {} changed", ICON_FA_CODE_COMPARE, it.filesChanged,
+        const std::string label = std::format("{}  {} {} changed", icon::code_compare(), it.filesChanged,
                                               it.filesChanged == 1 ? "file" : "files");
         const std::string counts = std::format("+{}  -{}", it.linesAdded, it.linesRemoved);
         const ImVec2 size(ImGui::CalcTextSize(label.c_str()).x + ImGui::CalcTextSize(counts.c_str()).x + 32,
@@ -518,7 +568,7 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
             ImGui::OpenPopup("message");
         }
         if (ImGui::BeginPopup("message")) {
-            if (ImGui::MenuItem(ICON_FA_COPY "  Copy")) {
+            if (ImGui::MenuItem(icon::label(icon::copy(), "  Copy").c_str())) {
                 const std::string copied = it.kind != Item::Kind::Tool ? it.text
                                            : it.toolOutput.empty()     ? it.toolTitle
                                                                        : it.toolTitle + "\n\n" + it.toolOutput;
@@ -534,9 +584,12 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
 
 // the input in a rounded box, with the agent/model picker and send inside it
 // the input's height: three lines, growing with the wrapped text up to eight
+// the box's inner padding and the gap between the text and the toolbar: fixed pixels, so nothing shifts on resize
+constexpr float kComposerPadX = 12, kComposerPadY = 9, kComposerGap = 6;
+constexpr float kComposerChrome = 2 * kComposerPadY + kComposerGap; // what the box adds to the input and the toolbar row
 static float composerInputHeight(const char* text, float width) {
     const float line = ImGui::GetTextLineHeight();
-    const float wrap = width - 2 * ImGui::GetStyle().WindowPadding.x - 2 * ImGui::GetStyle().FramePadding.x;
+    const float wrap = width - 2 * kComposerPadX - 2; // the text starts at the box's padding, no frame padding
     const float need = ImGui::CalcTextSize(text, nullptr, false, wrap).y + line; // a spare line: no jump on wrap
     return std::clamp(need, line * 3, line * 8);
 }
@@ -551,10 +604,11 @@ void App::composer(Thread& t, float width) {
     ImGui::PushStyleColor(ImGuiCol_Border, colors.surface1);
     // a thin outline: the theme gives child windows none. read when the window begins
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1);
-    ImGui::BeginChild("composer", ImVec2(width, inputHeight + button + 34),
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(kComposerPadX, kComposerPadY)); // read when the window begins
+    ImGui::BeginChild("composer", ImVec2(width, inputHeight + button + kComposerChrome),
                       ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    ImGui::PopStyleVar();
+    ImGui::PopStyleVar(2); // the padding and the border size
     composerMin = ImGui::GetWindowPos();
     composerMax = ImVec2(composerMin.x + ImGui::GetWindowWidth(), composerMin.y + ImGui::GetWindowHeight());
     composerFrame = ImGui::GetFrameCount();
@@ -586,37 +640,9 @@ void App::composer(Thread& t, float width) {
          (imshell::ShortcutKeyDown() && ImGui::IsKeyPressed(ImGuiKey_V, false)))) {
         const auto tempDir = std::filesystem::temp_directory_path() / "imcode-pasted";
         // copied files as they are; a picture (a screenshot, a copied image) saved as a png
-        std::vector<std::string> pasted;
         const auto items = imshell::Clipboard::Read();
-        // a picture copied from an app can come with a file reference beside it (a temporary file, a link):
-        // the picture is what was copied. copied files never carry a picture without their path
-        const bool picture = std::ranges::any_of(items, [](const auto& item) { return item.has("image/png") && item.file().empty(); });
-        if (trace::enabled()) {
-            std::string seen;
-            for (const auto& item : items) {
-                seen += "[" + std::filesystem::path(item.file()).filename().string() + ":";
-                for (const auto& [type, bytes] : item.data) {
-                    seen += " " + type;
-                }
-                seen += "] ";
-            }
-            trace::event("paste.items", seen);
-        }
-        for (const auto& item : items) {
-            if (const std::string file = item.file(); !file.empty()) {
-                if (!picture) {
-                    pasted.push_back(file);
-                }
-            } else if (item.has("image/png")) {
-                std::error_code made;
-                std::filesystem::create_directories(tempDir, made);
-                const auto stamp = std::chrono::system_clock::now().time_since_epoch().count();
-                const auto png = tempDir / std::format("pasted-{}-{}.png", stamp, pasted.size());
-                if (std::ofstream(png, std::ios::binary) << item.get("image/png")) {
-                    pasted.push_back(png.string());
-                }
-            }
-        }
+        PasteResult got = attachmentsFromClipboard(items, tempDir);
+        std::vector<std::string>& pasted = got.files;
         // a wall of text (a log, a file) goes along as a file, not into the message
         const char* text = ImGui::GetClipboardText();
         if (pasted.empty() && text && std::strlen(text) > 4000) {
@@ -628,7 +654,13 @@ void App::composer(Thread& t, float width) {
                 pasted.push_back(file.string());
             }
         }
-        if (!pasted.empty()) {
+        for (const auto& note : got.notes) {
+            ui::Toast(note.c_str(), ui::Tone::Warning, 4); // what could not be attached, in the toast corner
+        }
+        trace::event("paste", std::format("kinds={} text_len={} files={} image={} result={}", got.kinds.empty() ? "none" : got.kinds,
+                                          text ? std::strlen(text) : 0, pasted.size(), got.image,
+                                          got.notes.empty() ? "ok" : "err " + got.notes.front()));
+        if (!pasted.empty() || !got.notes.empty()) { // copied files (or a folder): the name the field also pastes as text is put back
             attachments.insert(attachments.end(), pasted.begin(), pasted.end());
             imshell::requestFrames(); // the strip is drawn before this point: an idle loop would show it late
             picker.replace = std::string(input);
@@ -639,6 +671,10 @@ void App::composer(Thread& t, float width) {
     ImGui::BeginDisabled(t.watching());
     const bool enterNow = ImGui::IsKeyPressed(ImGuiKey_Enter, false);
     const std::string before = enterNow ? input : "";
+    // the text sits at the box's own padding: the field is drawn 2 px up and left with 2 px of its own padding, so the caret
+    // (a 1 px line at the text start) is inside the field's clip rect rather than on its edge
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2, 2));
+    ImGui::SetCursorPos(ImVec2(inputAt.x - 2, inputAt.y - 2));
     bool send = ImGui::InputTextMultiline(
         "##input", input, sizeof(input), ImVec2(-FLT_MIN, inputHeight),
         ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CtrlEnterForNewLine |
@@ -651,9 +687,57 @@ void App::composer(Thread& t, float width) {
                 data->InsertChars(0, picker->replace->c_str());
                 picker->replace.reset();
             }
+            if (picker->setCaret) { // a thread's draft comes back with its caret and selection
+                const auto place = *std::exchange(picker->setCaret, std::nullopt);
+                data->CursorPos = std::min(place[0], data->BufTextLen);
+                data->SelectionStart = std::min(place[1], data->BufTextLen);
+                data->SelectionEnd = std::min(place[2], data->BufTextLen);
+            } else {
+                picker->caret = data->CursorPos;
+                picker->selA = data->SelectionStart;
+                picker->selB = data->SelectionEnd;
+            }
             return 0;
         },
         &picker);
+    ImGui::PopStyleVar();
+    // right-click: stock imgui has no menu on a text field, so the os draws one. the selection is the one the callback saw last frame
+    const int chosen = imshell::NativeContextMenu("##inputMenu", [&] {
+        const int len = static_cast<int>(std::strlen(input));
+        const int from = std::clamp(std::min(picker.selA, picker.selB), 0, len), to = std::clamp(std::max(picker.selA, picker.selB), 0, len);
+        const char* clip = ImGui::GetClipboardText();
+        return std::vector<imshell::NativeMenuItem>{
+            {.label = "Cut", .id = 1, .enabled = to > from},
+            {.label = "Copy", .id = 2, .enabled = to > from},
+            {.label = "Paste", .id = 3, .enabled = clip && *clip},
+            imshell::NativeMenuItem::Separator(),
+            {.label = "Select all", .id = 4, .enabled = len > 0},
+        };
+    });
+    if (chosen >= 0) {
+        const std::string whole = input;
+        const int len = static_cast<int>(whole.size());
+        const int from = std::clamp(std::min(picker.selA, picker.selB), 0, len), to = std::clamp(std::max(picker.selA, picker.selB), 0, len);
+        auto put = [&](const std::string& text, int caret) {
+            picker.replace = text.substr(0, sizeof(input) - 1);
+            picker.setCaret = std::array<int, 3>{caret, caret, caret};
+            focusInput = true;
+        };
+        if (chosen == 1) {
+            ImGui::SetClipboardText(whole.substr(from, to - from).c_str());
+            put(whole.substr(0, from) + whole.substr(to), from);
+        } else if (chosen == 2) {
+            ImGui::SetClipboardText(whole.substr(from, to - from).c_str());
+        } else if (chosen == 3) {
+            const char* clip = ImGui::GetClipboardText();
+            const std::string pasted = clip ? clip : "";
+            put(whole.substr(0, from) + pasted + whole.substr(to), from + static_cast<int>(pasted.size()));
+        } else if (chosen == 4) {
+            picker.setCaret = std::array<int, 3>{len, 0, len};
+            focusInput = true;
+        }
+    }
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 2); // what the field took above itself
     // to find why enter does nothing: every press while the field is active, and what it did
     // (a press that sends deactivates the field in the same frame: active is false then)
     if (enterNow) {
@@ -673,7 +757,7 @@ void App::composer(Thread& t, float width) {
         const ImVec2 at = ImGui::GetItemRectMin();
         ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + ImGui::GetStyle().FramePadding.x, at.y + ImGui::GetStyle().FramePadding.y),
                                             ImGui::GetColorU32(colors.yellow),
-                                            ICON_FA_TOWER_BROADCAST "  Live from another client (a terminal): read only until it goes quiet");
+                                            icon::label(icon::tower_broadcast(), "  Live from another client (a terminal): read only until it goes quiet").c_str());
     }
     ImGui::PopStyleColor(3);
     // up/down in an empty input (or one still showing a recalled prompt): the prompts sent
@@ -702,14 +786,27 @@ void App::composer(Thread& t, float width) {
     // "/" at the start: the agent's commands. "@" starting the last word: the project's files
     {
         const std::string text = input;
-        const size_t word = text.find_last_of(" \n") + 1; // 0 when there is no space
+        const size_t word = text.find_last_of(" \t\n") + 1; // 0 when there is no space
         const bool commandMode = text.starts_with("/") && word == 0;
         if (commandMode) {
             t.wake(); // the commands come from the agent
         }
-        const bool fileMode = !commandMode && word < text.size() && text[word] == '@';
+        // "@" starts a mention at the start of a word or after punctuation ("(@x"), not inside one ("a@b")
+        size_t at = std::string::npos;
+        for (size_t i = text.size(); i > word; --i) {
+            const char before = i - 1 > word ? text[i - 2] : ' ';
+            if (text[i - 1] == '@' && !(std::isalnum(static_cast<unsigned char>(before)) || before == '_')) {
+                at = i - 1;
+                break;
+            }
+        }
+        const bool fileMode = !commandMode && at != std::string::npos;
+        // the text after "@" (and an opening quote): a path when it starts like one
+        const size_t mentionAt = at == std::string::npos ? 0 : at + (at + 1 < text.size() && text[at + 1] == '"' ? 2 : 1);
+        const std::string mention = fileMode ? text.substr(mentionAt) : std::string();
+        const bool pathMode = fileMode && (mention.starts_with("/") || mention == "~" || mention.starts_with("~/") || mention.starts_with("./") || mention.starts_with("../"));
         struct Row {
-            std::string label, detail, insert, attach; // attach: a local file that goes with the message
+            std::string label, detail, insert, attach, pick; // attach: a local file that goes with the message; pick: the file taken, for the ranking
         };
         std::vector<Row> rows;
         auto matches = [](const std::string& hay, const std::string& needle) {
@@ -728,36 +825,162 @@ void App::composer(Thread& t, float width) {
                     }
                 }
             }
+        } else if (text != picker.dismissed && fileMode && pathMode) {
+            // a path typed after "@": that folder is listed (this machine or the thread's host) and filtered by the last segment
+            const size_t slash = mention.rfind('/');
+            const std::string typedDir = slash == std::string::npos ? "~/" : mention.substr(0, slash + 1);
+            const std::string tail = slash == std::string::npos ? "" : mention.substr(slash + 1);
+            std::string spec = typedDir.size() > 1 ? typedDir.substr(0, typedDir.size() - 1) : typedDir; // no trailing slash, "/" stays
+            if (spec.starts_with("./") || spec.starts_with("../") || spec == "." || spec == "..") {
+                spec = t.cwd + "/" + spec; // relative to the thread's folder; the host resolves the dots
+            }
+            const std::string key = t.host + "\n" + spec;
+            picker.pathOp.check([&](std::pair<std::string, std::vector<std::pair<std::string, bool>>> got) {
+                picker.pathCache[got.first] = {std::move(got.second), trace::nowMs()};
+            });
+            const auto cached = picker.pathCache.find(key);
+            if (!picker.pathOp.isRunning() && (cached == picker.pathCache.end() || trace::nowMs() - cached->second.second > 10000)) {
+                picker.pathOp.start([key, host = t.host, spec] {
+                    std::vector<std::pair<std::string, bool>> entries;
+                    std::string dir = spec;
+                    if (host.empty()) {
+                        if (dir == "~" || dir.starts_with("~/")) {
+                            const char* home = homeEnv();
+                            dir = (home ? std::string(home) : std::string("/")) + dir.substr(1);
+                        }
+                        std::error_code ec;
+                        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+                            std::error_code e;
+                            entries.emplace_back(entry.path().filename().string(), entry.is_directory(e));
+                        }
+                    } else {
+                        Ssh::Error error;
+                        if (const auto session = Ssh::session(host, "", error)) {
+                            if (dir == "~" || dir.starts_with("~/")) {
+                                dir = session->realpath(".", error.message) + dir.substr(1);
+                            }
+                            for (auto& entry : session->list(dir, error.message)) {
+                                entries.emplace_back(std::move(entry.name), entry.dir);
+                            }
+                        }
+                    }
+                    std::ranges::sort(entries, [](const auto& a, const auto& b) { return a.second != b.second ? a.second : a.first < b.first; });
+                    return std::pair{key, std::move(entries)};
+                });
+            }
+            static const std::vector<std::pair<std::string, bool>> none;
+            const auto& entries = cached == picker.pathCache.end() ? none : cached->second.first;
+            if (cached == picker.pathCache.end()) {
+                rows.push_back({"Loading...", "", text, {}});
+            } else if (entries.empty()) {
+                rows.push_back({"Nothing in " + typedDir, "", text, {}});
+            }
+            std::vector<std::pair<double, const std::pair<std::string, bool>*>> scored;
+            for (const auto& entry : entries) {
+                if (entry.first.starts_with(".") && !tail.starts_with(".")) {
+                    continue; // hidden entries only when asked for by a dot
+                }
+                if (const double s = Rank::score(entry.first, tail); s >= 0 && Rank::gaps(Rank::lower(entry.first), Rank::lower(tail)) >= 0) { // letters in order: no typo matches in a folder
+                    scored.emplace_back(s, &entry);
+                }
+            }
+            std::ranges::stable_sort(scored, [](const auto& a, const auto& b) { return a.first > b.first; });
+            std::string absolute = spec; // where a local file is read from
+            if (absolute == "~" || absolute.starts_with("~/")) {
+                const char* home = homeEnv();
+                absolute = (home ? std::string(home) : std::string("/")) + absolute.substr(1);
+            }
+            if (static std::string traced; traced != text + (cached != picker.pathCache.end() ? "1" : "0")) { // to find why a path list is missing: once per text and load state
+                traced = text + (cached != picker.pathCache.end() ? "1" : "0");
+                trace::event("picker.path", std::format("spec={} entries={} matched={} loaded={} running={}", spec, entries.size(), scored.size(), cached != picker.pathCache.end(), picker.pathOp.isRunning()));
+            }
+            for (const auto& [score, entry] : scored) {
+                if (rows.size() >= 8) {
+                    break;
+                }
+                if (entry->second) { // a folder: the mention goes on into it
+                    rows.push_back({entry->first + "/", typedDir, text.substr(0, mentionAt) + typedDir + entry->first + "/", {}});
+                } else {
+                    const std::string joined = typedDir + entry->first;
+                    rows.push_back({entry->first, typedDir,
+                                    t.host.empty() ? text.substr(0, at) : text.substr(0, at) + mentionOf(t.agentId, joined) + " ",
+                                    t.host.empty() ? (absolute == "/" ? "" : absolute) + "/" + entry->first : std::string()});
+                }
+            }
         } else if (text != picker.dismissed && fileMode) {
             const std::string key = t.host + "\n" + t.cwd;
             picker.op.check([&](std::pair<std::string, std::vector<std::string>> got) {
-                picker.filesFor = std::move(got.first);
-                picker.files = std::move(got.second);
+                picker.cache[got.first] = {std::move(got.second), trace::nowMs()};
             });
-            if (picker.filesFor != key && !picker.op.isRunning()) {
+            // a list is kept per folder: shown at once, and read again in the background when old
+            const auto cached = picker.cache.find(key);
+            if (!picker.op.isRunning() && (cached == picker.cache.end() || trace::nowMs() - cached->second.second > 20000)) {
                 picker.op.start([key, host = t.host, cwd = t.cwd] { return std::pair{key, projectFiles(host, cwd)}; });
             }
-            // a host's list takes a while: say so, rather than showing nothing
-            if (picker.filesFor != key) {
-                rows.push_back({"Looking for files...", "", text, {}});
-            } else if (picker.files.empty()) {
+            static const std::vector<std::string> none;
+            const auto& files = cached == picker.cache.end() ? none : cached->second.first;
+            // a host's first list takes a while: say so, rather than showing nothing
+            if (cached == picker.cache.end()) {
+                rows.push_back({"Loading files...", "", text, {}});
+            } else if (files.empty()) {
                 rows.push_back({"No files found in this folder", "", text, {}});
             }
-            for (const auto& file : picker.filesFor == key ? picker.files : std::vector<std::string>{}) {
-                if (matches(file, text.substr(word + 1)) && rows.size() < 8) {
+            // ranked once per query and list, not every frame: the file name first, a slip still matches, past picks ahead
+            const std::string query = at + 1 < text.size() && text[at + 1] == '"' ? text.substr(at + 2) : text.substr(at + 1);
+            static std::string lastQuery, lastKey;
+            static double lastRead = -2;
+            static std::vector<std::string> best;
+            const double read = cached == picker.cache.end() ? -1 : cached->second.second;
+            if (query != lastQuery || key != lastKey || read != lastRead) {
+                lastQuery = query;
+                lastKey = key;
+                lastRead = read;
+                const auto past = data.picks.find(key);
+                const long long now = std::time(nullptr);
+                std::vector<std::pair<double, const std::string*>> scored;
+                for (const auto& file : files) {
+                    double s = Rank::score(file, query);
+                    if (s < 0) {
+                        continue;
+                    }
+                    if (past != data.picks.end()) {
+                        for (const auto& [path, count, last] : past->second) {
+                            if (path == file) {
+                                s += std::min(count, 10) * 20.0 / (1.0 + static_cast<double>(now - last) / 86400.0 / 14.0);
+                            }
+                        }
+                    }
+                    scored.emplace_back(s, &file);
+                }
+                const size_t top = std::min<size_t>(8, scored.size());
+                std::ranges::partial_sort(scored, scored.begin() + static_cast<std::ptrdiff_t>(top),
+                                          [](const auto& a, const auto& b) { return a.first > b.first; });
+                best.clear();
+                for (size_t i = 0; i < top; ++i) {
+                    best.push_back(*scored[i].second);
+                }
+            }
+            for (const auto& file : best) {
+                if (rows.size() < 8) {
                     // shortcut: a file on another machine stays a "@path" in the text for the agent to read
                     rows.push_back({file.substr(file.find_last_of('/') + 1), file,
-                                    t.host.empty() ? text.substr(0, word) : text.substr(0, word) + "@" + file + " ",
-                                    t.host.empty() ? t.cwd + "/" + file : std::string()});
+                                    t.host.empty() ? text.substr(0, at) : text.substr(0, at) + mentionOf(t.agentId, file) + " ",
+                                    t.host.empty() ? t.cwd + "/" + file : std::string(), file});
                 }
             }
         }
-        // to find why a picker is missing: logged once per text
-        if (static std::string seen; rows.empty() && (commandMode || fileMode) && seen != text) {
+        // to find why a picker is missing: once per text that ends in "@" or has a mention open
+        if (static std::string seen; (fileMode || text.ends_with("@")) && seen != text) {
             seen = text;
-            trace::event("picker.empty", std::format("mode={} commands={} files={} listed={} dismissed={} agent={}", commandMode ? "cmd" : "file",
-                                                      t.commands.size(), picker.files.size(), picker.filesFor == t.host + "\n" + t.cwd,
-                                                      text == picker.dismissed, t.hasAgent()));
+            const bool loaded = picker.cache.contains(t.host + "\n" + t.cwd);
+            const char* reason = commandMode                 ? "command"
+                                 : text == picker.dismissed  ? "dismissed"
+                                 : !fileMode                 ? "not-a-mention"
+                                 : !loaded                   ? "loading"
+                                 : rows.empty()              ? "no-match"
+                                                             : "files";
+            trace::event("picker.trigger", std::format("at={} prev={} shown={} reason={}", text.size() - 1,
+                                                        text.size() > 1 ? text[text.size() - 2] : '^', !rows.empty(), reason));
         }
         if (!rows.empty()) {
             picker.selected = std::clamp(picker.selected + (ImGui::IsKeyPressed(ImGuiKey_DownArrow) ? 1 : 0) -
@@ -783,6 +1006,7 @@ void App::composer(Thread& t, float width) {
                          ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
                              ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
                              ImGuiWindowFlags_NoMove);
+            ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow()); // giving the field the keyboard raised its window over the list
             for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
                 const ImVec2 at = ImGui::GetCursorPos();
                 if (rowButton(("##pick" + std::to_string(i)).c_str(), i == picker.selected, line + 8)) {
@@ -803,6 +1027,9 @@ void App::composer(Thread& t, float width) {
                 if (!rows[accept].attach.empty()) {
                     attachments.push_back(rows[accept].attach);
                 }
+                if (!rows[accept].pick.empty()) {
+                    recordPick(t.host + "\n" + t.cwd, rows[accept].pick);
+                }
                 picker.replace = rows[accept].insert;
                 picker.selected = 0;
                 focusInput = true; // a click on a row took the keyboard
@@ -813,7 +1040,7 @@ void App::composer(Thread& t, float width) {
     }
     if (!input[0] && !t.watching()) {
         const ImVec2 after = ImGui::GetCursorPos();
-        const ImVec2 pad = ImGui::GetStyle().FramePadding;
+        const ImVec2 pad(0, 0);
         ImGui::SetCursorPos(ImVec2(inputAt.x + pad.x, inputAt.y + pad.y));
         ImGui::TextColored(colors.overlay1, "%s", (def ? "Message " + def->name + " agent" : std::string("Message agent")).c_str());
         ImGui::SetCursorPos(after);
@@ -823,7 +1050,9 @@ void App::composer(Thread& t, float width) {
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
-    if (ImGui::Button(ICON_FA_PAPERCLIP, ImVec2(button, button))) {
+    // the glyph (not its square) lines up with the text above
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() - (button - ImGui::CalcTextSize(icon::paperclip()).x) * 0.5f);
+    if (ImGui::Button(icon::paperclip(), ImVec2(button, button))) {
         imshell::OpenDialog({.multiple = true}, [this](const std::vector<std::string>& paths) {
             trace::act("attach-file", std::format("files={} via=paperclip", paths.size()));
             attachments.insert(attachments.end(), paths.begin(), paths.end());
@@ -833,7 +1062,7 @@ void App::composer(Thread& t, float width) {
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(2);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Attach a picture or a file");
+        tip("Attach a picture or a file");
     }
     ImGui::SameLine();
     // how full the agent's context is, at the left of the row
@@ -843,7 +1072,7 @@ void App::composer(Thread& t, float width) {
         ImGui::TextColored(percent >= 80 ? colors.yellow : colors.overlay1, "%d%% context", percent);
         if (ImGui::IsItemHovered()) {
             const std::string spent = t.cost >= 0 ? std::format("\n${:.2f} so far", t.cost) : "";
-            ImGui::SetTooltip("%lldk of %lldk tokens%s", t.contextUsed / 1000, t.contextSize / 1000, spent.c_str());
+            tip("%lldk of %lldk tokens%s", t.contextUsed / 1000, t.contextSize / 1000, spent.c_str());
         }
         ImGui::SameLine();
     }
@@ -851,22 +1080,38 @@ void App::composer(Thread& t, float width) {
     const acp::ConfigOption* model = optionOf(t, "model");
     const acp::ConfigOption* effort = optionOf(t, "thought_level");
     std::string label = model ? currentName(model) : def ? def->name : t.agentId;
-    if (effort) {
-        label += "  " + currentName(effort);
-    }
     // the model button: its padding, the agent's mark, a gap, the label
     constexpr float chipPad = 7, chipIcon = 16, chipGap = 6;
-    const float labelWidth = ImGui::CalcTextSize(label.c_str()).x + 2 * chipPad + chipIcon + chipGap;
+    // what the row leaves for the label: the send button and a mode icon keep their place. a long
+    // one drops the effort first, then loses its end
+    const float fit = ImGui::GetWindowContentRegionMax().x - ImGui::GetCursorPosX() - button -
+                      2 * ImGui::GetStyle().ItemSpacing.x - 36 - (2 * chipPad + chipIcon + chipGap);
+    // the effort is a smaller, quieter word after the model
+    const float effortSize = ImGui::GetFontSize() * 0.8f;
+    constexpr float effortGap = 8;
+    const std::string effortName = effort ? currentName(effort) : "";
+    const float effortWidth = effortName.empty() ? 0 : ImGui::GetFont()->CalcTextSizeA(effortSize, FLT_MAX, 0, effortName.c_str()).x;
+    const bool showEffort = !effortName.empty() && ImGui::CalcTextSize(label.c_str()).x + effortGap + effortWidth <= fit;
+    if (ImGui::CalcTextSize(label.c_str()).x > fit) {
+        while (!label.empty() && ImGui::CalcTextSize((label + "...").c_str()).x > fit) {
+            do {
+                label.pop_back();
+            } while (!label.empty() && (label.back() & 0xC0) == 0x80); // a whole character
+        }
+        label += "...";
+    }
+    const float modelWidth = ImGui::CalcTextSize(label.c_str()).x;
+    const float labelWidth = modelWidth + (showEffort ? effortGap + effortWidth : 0) + 2 * chipPad + chipIcon + chipGap;
     // the permission mode, beside the picker: it decides what the agent may do unasked.
     // the ones that let it do anything stand out
     const acp::ConfigOption* mode = optionOf(t, "mode");
     std::string modeLabel = mode ? currentName(mode) : "";
     const bool risky = mode && (riskyMode(modeLabel) || riskyMode(mode->currentValue.get<std::string>()));
     if (!modeLabel.empty()) {
-        const std::string icon = risky ? ICON_FA_TRIANGLE_EXCLAMATION : ICON_FA_SHIELD_HALVED;
+        const std::string glyph = risky ? icon::triangle_exclamation() : icon::shield_halved();
         // where there is no room for its name (a narrow window, the context meter): the icon only
         const float free = ImGui::GetWindowContentRegionMax().x - ImGui::GetCursorPosX() - labelWidth - button - 40;
-        modeLabel = ImGui::CalcTextSize((icon + "  " + modeLabel).c_str()).x + 8 > free ? icon : icon + "  " + modeLabel;
+        modeLabel = ImGui::CalcTextSize((glyph + "  " + modeLabel).c_str()).x + 8 > free ? glyph : glyph + "  " + modeLabel;
     }
     const float modeWidth = modeLabel.empty() ? 0 : ImGui::CalcTextSize(modeLabel.c_str()).x + 8 +
                                                         ImGui::GetStyle().ItemSpacing.x;
@@ -887,7 +1132,7 @@ void App::composer(Thread& t, float width) {
             ImVec2(chipAt.x + 4, chipAt.y + (chipSize.y - ImGui::GetTextLineHeight()) * 0.5f),
             ImGui::GetColorU32(risky ? colors.peach : chipHot ? colors.text : colors.overlay1), modeLabel.c_str());
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s: permission mode (shift+tab to change)", currentName(mode).c_str());
+            tip("%s: permission mode (shift+tab to change)", currentName(mode).c_str());
         }
         if (clicked) {
             devOpenModels = true; // the picker, where modes are listed
@@ -927,6 +1172,12 @@ void App::composer(Thread& t, float width) {
         agentIconAt(t.agentId, ImVec2(at.x + chipPad, std::floor(at.y + (button - chipIcon) * 0.5f)), chipIcon);
         draw->AddText(ImVec2(at.x + chipPad + chipIcon + chipGap, at.y + (button - ImGui::GetTextLineHeight()) * 0.5f),
                       ImGui::GetColorU32(lit ? colors.text : colors.subtext1), label.c_str());
+        if (showEffort) {
+            draw->AddText(ImGui::GetFont(), effortSize,
+                          ImVec2(at.x + chipPad + chipIcon + chipGap + modelWidth + effortGap,
+                                 at.y + (button - effortSize) * 0.5f),
+                          ImGui::GetColorU32(colors.overlay1), effortName.c_str());
+        }
         if (clicked) {
             t.wake(); // the models and modes come from the agent
             ImGui::OpenPopup("models");
@@ -939,7 +1190,7 @@ void App::composer(Thread& t, float width) {
     // above the button, right edges aligned; plain panes, not the composer's rounded box
     // kept inside the window when it is narrower than the popup
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float popupWidth = std::min(600.0f, viewport->WorkSize.x - 16);
+    const float popupWidth = std::min(480.0f, viewport->WorkSize.x - 16);
     ImGui::SetNextWindowSize(ImVec2(popupWidth, 0));
     ImGui::SetNextWindowPos(ImVec2(std::clamp(ImGui::GetItemRectMax().x, viewport->WorkPos.x + 8 + popupWidth,
                                               viewport->WorkPos.x + viewport->WorkSize.x - 8),
@@ -955,22 +1206,10 @@ void App::composer(Thread& t, float width) {
     ImGui::PopStyleColor();
     if (modelsOpen) {
         static char filter[64] = {};
-        // agents; models of this thread's agent; its other settings
-        ImGui::BeginChild("agents", ImVec2(ImGui::GetContentRegionAvail().x * 0.27f, 300));
-        ImGui::TextColored(colors.subtext0, "Agent");
-        for (const AcpAgentDef* agent : agentsOn()) {
-            if (pickRow(agent->id, agent->name, agent->id == t.agentId,
-                        [&] { agentIcon(agent->id); }) &&
-                agent->id != t.agentId) {
-                switchAgentTo = agent->id; // a thread keeps its agent: this starts a new one
-                ImGui::CloseCurrentPopup();
-            }
-        }
-        ImGui::EndChild();
-        ImGui::SameLine();
-        ImGui::BeginChild("models", ImVec2(ImGui::GetContentRegionAvail().x * 0.58f, 300));
+        // models of this thread's agent (which is fixed once it starts: new threads pick theirs in the title bar); its other settings
+        ImGui::BeginChild("models", ImVec2(ImGui::GetContentRegionAvail().x * 0.6f, 300));
         ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##filter", ICON_FA_MAGNIFYING_GLASS "  Search models", filter,
+        ImGui::InputTextWithHint("##filter", icon::label(icon::magnifying_glass(), "  Search models").c_str(), filter,
                                  sizeof(filter));
         if (model) {
             choices(t, *model, filter);
@@ -1009,12 +1248,12 @@ void App::composer(Thread& t, float width) {
                           ImGui::GetColorU32(ImGui::IsItemHovered() && ready
                                                  ? ImVec4(fill.x, fill.y, fill.z, 0.85f)
                                                  : fill));
-    const char* glyph = t.busy() ? ICON_FA_STOP : ICON_FA_ARROW_UP;
+    const char* glyph = t.busy() ? icon::stop() : icon::arrow_up();
     const ImVec2 size = ImGui::CalcTextSize(glyph);
     draw->AddText(ImVec2(centre.x - size.x * 0.5f, centre.y - size.y * 0.5f),
                   ImGui::GetColorU32(ready ? colors.crust : colors.overlay1), glyph);
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", t.busy() ? "Stop" : uploading ? "Waiting for the files to upload (remove one to skip it)" : "Send (Enter)");
+        tip("%s", t.busy() ? "Stop" : uploading ? "Waiting for the files to upload (remove one to skip it)" : "Send (Enter)");
     }
     if (pressed && t.busy()) {
         t.cancel();
@@ -1216,14 +1455,14 @@ void App::attachedRows(float left) {
         ImGui::SetNextItemAllowOverlap(); // the remove button sits on top of it
         ImGui::InvisibleButton("tile", ImVec2(width, height));
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s", shown.c_str());
+            tip("%s", shown.c_str());
         }
         draw->AddRectFilled(lo, hi, ImGui::GetColorU32(colors.surface0), Round::Row);
         if (thumb.tex) {
             draw->AddImageRounded(thumb.tex, lo, hi, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, Round::Row);
         } else {
             draw->AddText(ImVec2(lo.x + 10, lo.y + (height - ImGui::GetTextLineHeight()) / 2), ImGui::GetColorU32(colors.overlay1),
-                          ICON_FA_PAPERCLIP);
+                          icon::paperclip());
             draw->PushClipRect(lo, ImVec2(hi.x - 22, hi.y), true);
             draw->AddText(ImVec2(lo.x + 30, lo.y + (height - ImGui::GetTextLineHeight()) / 2), ImGui::GetColorU32(nameColor),
                           name.c_str());
@@ -1236,8 +1475,8 @@ void App::attachedRows(float left) {
             drop = static_cast<int>(i);
         }
         draw->AddCircleFilled(corner, 9, ImGui::GetColorU32(ImGui::IsItemHovered() ? colors.surface2 : colors.crust));
-        const ImVec2 cross = ImGui::CalcTextSize(ICON_FA_XMARK);
-        draw->AddText(ImVec2(corner.x - cross.x / 2, corner.y - cross.y / 2), ImGui::GetColorU32(colors.text), ICON_FA_XMARK);
+        const ImVec2 cross = ImGui::CalcTextSize(icon::xmark());
+        draw->AddText(ImVec2(corner.x - cross.x / 2, corner.y - cross.y / 2), ImGui::GetColorU32(colors.text), icon::xmark());
         ImGui::PopID();
         x += width + 8;
     }
@@ -1285,13 +1524,13 @@ void App::statusLine(Thread& t, float left) {
         const size_t cut = where.rfind('/', where.rfind('/') - 1);
         where = ".../" + where.substr(cut + 1);
     }
-    if (ImGui::Button((std::string(t.host.empty() ? ICON_FA_FOLDER : ICON_FA_SERVER) + "  " +
-                       (t.host.empty() ? "" : t.host + ":") + where + "  " ICON_FA_CHEVRON_DOWN "##where")
+    if (ImGui::Button((std::string(t.host.empty() ? icon::folder() : icon::server()) + "  " +
+                       (t.host.empty() ? "" : t.host + ":") + where + "  " + icon::chevron_down() + "##where")
                           .c_str())) {
         ImGui::OpenPopup("projects");
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", t.cwd.c_str());
+        tip("%s", t.cwd.c_str());
     }
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(3);
@@ -1307,13 +1546,13 @@ void App::statusLine(Thread& t, float left) {
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, Round::Row);
         ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
-        if (ImGui::Button(std::format(ICON_FA_CODE_BRANCH "  {}##history", git.branch).c_str())) {
+        if (ImGui::Button(std::format("{}  {}##history", icon::code_branch(), git.branch).c_str())) {
             graphOpen(t);
         }
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered()) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            ImGui::SetTooltip("See the history");
+            tip("See the history");
         }
         if (git.changed > 0) {
             // click: what changed, file by file
@@ -1325,7 +1564,7 @@ void App::statusLine(Thread& t, float left) {
             ImGui::PopStyleColor();
             if (ImGui::IsItemHovered()) {
                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                ImGui::SetTooltip("See what changed");
+                tip("See what changed");
             }
         }
         ImGui::PopStyleVar(2);
@@ -1333,9 +1572,9 @@ void App::statusLine(Thread& t, float left) {
         // before the first message: work in this checkout, or in a worktree of its own
         if (t.items.empty() && t.root.empty()) {
             // on the same line when there is room for it, else under the folder
-            const char* label = t.wantWorktree ? ICON_FA_CODE_FORK "  New worktree" : ICON_FA_CODE_FORK "  Current checkout";
+            const std::string label = icon::label(icon::code_fork(), t.wantWorktree ? "  New worktree" : "  Current checkout");
             const float room = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x - ImGui::GetItemRectMax().x;
-            if (room > ImGui::CalcTextSize(label).x + 40) {
+            if (room > ImGui::CalcTextSize(label.c_str()).x + 40) {
                 ImGui::SameLine(0, 16);
             } else {
                 ImGui::SetCursorPosX(left);
@@ -1344,20 +1583,20 @@ void App::statusLine(Thread& t, float left) {
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, colors.surface0);
             ImGui::PushStyleColor(ImGuiCol_Text, t.wantWorktree ? colors.blue : colors.subtext0);
             ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
-            if (ImGui::Button(label)) {
-                t.wantWorktree = !t.wantWorktree;
+            if (ImGui::Button(label.c_str())) {
+                t.setWorktree(!t.wantWorktree);
             }
             ImGui::PopStyleVar();
             ImGui::PopStyleColor(3);
             if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("%s", t.wantWorktree
+                tip("%s", t.wantWorktree
                                             ? "The first message makes a worktree on a new branch and works there"
                                             : "Works in the project's folder. Click to use a worktree of its own");
             }
         } else if (!t.root.empty()) {
             ImGui::SameLine(0, 16);
             ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(colors.overlay1, ICON_FA_CODE_FORK "  worktree");
+            ImGui::TextColored(colors.overlay1, "%s", icon::label(icon::code_fork(), "  worktree").c_str());
         }
     }
 }
@@ -1406,7 +1645,11 @@ void App::threadView(Thread& t) {
 }
 
 void App::threadBody(Thread& t) {
-    t.unread = false; // it is being looked at
+    if (t.wantsReconnect()) {
+        trace::event("agent.reconnect", std::format("host={} reason=link-back", t.host));
+        t.wake(); // the host answers again: the agent resumes now, not on the next message
+    }
+    t.markRead(); // it is being looked at
     // a saved thread on this machine that stays open for a moment starts its agent: it can take ten
     // seconds to come up, and that then overlaps with reading and writing. a thread only passed
     // over while browsing the list starts nothing
@@ -1452,7 +1695,7 @@ void App::threadBody(Thread& t) {
     const Pads pads = panelPads();
     const float width = avail.x - pads.left - pads.right; // fills the panel between its fixed paddings
     const float left = pads.left;
-    const float composerHeight = composerInputHeight(input, width) + ImGui::GetFrameHeight() + 34;
+    const float composerHeight = composerInputHeight(input, width) + ImGui::GetFrameHeight() + kComposerChrome;
 
     if (t.items.empty() && !t.busy() && (t.sessionId.empty() || t.newSession())) {
         // nothing said yet (a saved thread is on its way: its composer stays at the bottom): the question and the composer in the middle
@@ -1499,7 +1742,7 @@ void App::threadBody(Thread& t) {
             ImGui::SetKeyboardFocusHere();
         }
         ImGui::SetNextItemWidth(std::min(320.0f, width - 140));
-        const bool typed = ImGui::InputTextWithHint("##find", ICON_FA_MAGNIFYING_GLASS "  Find in thread", find.query,
+        const bool typed = ImGui::InputTextWithHint("##find", icon::label(icon::magnifying_glass(), "  Find in thread").c_str(), find.query,
                                                     sizeof(find.query));
         const bool active = ImGui::IsItemActive() || ImGui::IsItemFocused();
         const int count = static_cast<int>(find.hits.size());
@@ -1522,7 +1765,7 @@ void App::threadBody(Thread& t) {
             ImGui::TextColored(colors.overlay1, "%d of %d", std::min(find.at, count - 1) + 1, count);
         }
         ImGui::SameLine();
-        if (ImGui::SmallButton(ICON_FA_XMARK "##find-close") || (active && ImGui::IsKeyPressed(ImGuiKey_Escape))) {
+        if (ImGui::SmallButton(icon::label(icon::xmark(), "##find-close").c_str()) || (active && ImGui::IsKeyPressed(ImGuiKey_Escape))) {
             find.open = false;
             find.query[0] = 0;
             find.hits.clear();
@@ -1547,15 +1790,21 @@ void App::threadBody(Thread& t) {
     }
     // a composer taller than its one-box minimum grows over the end of the transcript rather than
     // shrinking it, so the text above does not move while typing (shortcut: not with queued rows or files)
-    const float grown = queued > 0 ? 0.0f : composerHeight - (composerInputHeight("", width) + ImGui::GetFrameHeight() + 34);
+    const float grown = queued > 0 ? 0.0f : composerHeight - (composerInputHeight("", width) + ImGui::GetFrameHeight() + kComposerChrome);
     // the scrollbar is a thin strip at the panel's edge, in the margin beside the text: the child reaches
     // over the window's padding to the pad the others keep, so the text is not narrowed by it (or pushed
     // past it, which let the transcript scroll sideways)
     const float reach = std::max(0.0f, Theme::Spacing::XL - pads.right);
     ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 8);
+    // back to a thread: its transcript opens where it was left (this frame, not the next)
+    const bool restoredNow = restoreScroll.has_value();
+    if (restoreScroll) {
+        ImGui::SetNextWindowScroll(ImVec2(0, *std::exchange(restoreScroll, std::nullopt)));
+    }
     ImGui::BeginChild("transcript", ImVec2(ImGui::GetContentRegionAvail().x + reach,
                                            -(composerHeight - grown + Theme::Spacing::L + queued +
                                              ImGui::GetFrameHeightWithSpacing())));
+    ImGui::PushID(&t); // each thread's ids are its own: a card opened here is not opened in another thread's row of the same number
     // selecting text in the transcript leaves the input, so the copy chord is not taken by the field (a plain click keeps it)
     if (ImGui::IsWindowHovered() && (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4) || ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) && ImGui::GetIO().WantTextInput) {
         ImGui::ClearActiveID();
@@ -1610,6 +1859,9 @@ void App::threadBody(Thread& t) {
     static std::map<const Thread*, RowHeights> rowHeights;
     RowHeights& rows = rowHeights[&t];
     // a new width keeps the old heights as estimates: clearing them made every row a guess each frame of a drag
+    if (std::fabs(rows.width - rowWidth) > 0.5f) {
+        imshell::requestFrames(std::chrono::milliseconds(300)); // the reflow's catch-up frames (heights, scroll anchor) must be drawn, not left until the next event
+    }
     rows.width = rowWidth;
     rows.h.resize(t.items.size(), 0.0f);
     float guess = 120.0f;
@@ -1629,6 +1881,34 @@ void App::threadBody(Thread& t) {
     const bool virtualize = !find.open; // the find bar jumps to rows that must exist
     constexpr float overdraw = 800;
     const float viewTop = ImGui::GetScrollY(), gapSpacing = ImGui::GetStyle().ItemSpacing.y;
+    // one line a second while the view moves: how the scroll position steps from frame to frame
+    // (uneven steps, stops in the middle of a motion, back-and-forth) and how often the anchoring fires
+    static struct ScrollTally {
+        float last = 0, d1 = 0, d2 = 0, biggest = 0, moved = 0, shifted = 0;
+        int frames = 0, stops = 0, reversals = 0, shifts = 0;
+        double windowFrom = trace::nowMs();
+        void frame(float y) {
+            const float d = y - last;
+            last = y;
+            if (d != 0) {
+                frames++, moved += std::fabs(d), biggest = std::max(biggest, std::fabs(d));
+                stops += d2 != 0 && d1 == 0;     // moving, one frame still, moving again
+                reversals += d1 != 0 && (d1 < 0) != (d < 0);
+            }
+            d2 = d1, d1 = d;
+            if (const double now = trace::nowMs(); now - windowFrom >= 1000) {
+                if (frames > 0) {
+                    trace::line(std::format("scroll  moved-frames={} distance={:.0f} biggest-step={:.1f} stops={} reversals={} anchor-shifts={} shifted={:.0f}",
+                                            frames, moved, biggest, stops, reversals, shifts, shifted));
+                }
+                *this = ScrollTally{.last = y, .windowFrom = now};
+            }
+        }
+        void shift(float s) {
+            shifts += s != 0, shifted += std::fabs(s);
+        }
+    } scrollTally;
+    scrollTally.frame(viewTop);
     const float drawFrom = viewTop - overdraw, drawTo = viewTop + ImGui::GetWindowHeight() + overdraw;
     float shiftAbove = 0; // rows wholly above the view changed height: the view moves by it to stay on its text
     // not at the end: rows above that changed height move the rows after them in this frame too (the scroll
@@ -1703,8 +1983,18 @@ void App::threadBody(Thread& t) {
         ui::Progress(-1, t.starting() ? startText.c_str() : working.c_str(), 200);
         ImGui::Dummy(ImVec2(0, Theme::Spacing::M)); // clear of the child's bottom edge
     }
+    scrollTally.shift(shiftAbove);
     ImGui::PopTextWrapPos();
     ImGui::Unindent(left);
+    // the composer covers the bottom `grown` of this child: a spacer of that height below the content lets the last line scroll
+    // up above it, and sits below the text so growing the composer moves nothing
+    static std::map<const Thread*, std::pair<float, float>> spacer; // per thread: the spacer and the content end of the frame before
+    const float contentEnd = ImGui::GetCursorPosY();
+    if (grown > 0) {
+        ImGui::Dummy(ImVec2(0, grown));
+    }
+    const auto [lastGrown, lastEnd] = spacer[&t]; // scroll max still holds last frame's spacer
+    spacer[&t] = {grown, contentEnd};
     // a scroll up while history is still arriving stops the pull to the end. over a code block (a
     // child window) or with the composer focused a plain hover test fails, and the view would be
     // pulled back every frame; a view clearly above where the pull put it counts too (scrollbar, keys)
@@ -1729,16 +2019,24 @@ void App::threadBody(Thread& t) {
     } else if (find.jump && find.at < static_cast<int>(find.hits.size()) && find.itemY[find.hits[find.at]] >= 0) {
         ImGui::SetScrollY(std::max(0.0f, find.itemY[find.hits[find.at]] - 60));
         find.jump = false;
-    } else if (!find.open && ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 2) {
-        ImGui::SetScrollHereY(1.0f); // at the end: a reply that grows stays in view
+    } else if (!find.open && ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - lastGrown - 2) {
+        if (contentEnd != lastEnd) { // at the end of the text: a reply that grows stays in view (a taller composer alone moves nothing)
+            ImGui::SetScrollHereY(1.0f);
+        }
     } else if (shiftAbove != 0) {
         ImGui::SetScrollY(std::max(0.0f, ImGui::GetScrollY() + shiftAbove)); // keep the text in view where it was
+    }
+    if (!restoredNow) { // the place to come back to
+        ViewState& view = views[&t];
+        view.scrollY = ImGui::GetScrollY();
+        view.atBottom = shownRevision < 0 || ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - lastGrown - 2;
     }
     const bool away = ImGui::GetScrollY() < ImGui::GetScrollMaxY() - 80;
     const ImVec2 viewAt = ImGui::GetWindowPos(), viewSize = ImGui::GetWindowSize();
     if (ImGui::GetScrollMaxX() > 0) {
         ImGui::SetScrollX(0); // never sideways: anything wider scrolls inside itself
     }
+    ImGui::PopID();
     ImGui::EndChild();
     ImGui::PopStyleVar();
     if (away && shownRevision >= 0) {
@@ -1751,13 +2049,13 @@ void App::threadBody(Thread& t) {
         ImGui::BeginChild("to-newest", ImVec2(size, size), 0, ImGuiWindowFlags_NoScrollbar);
         ImGui::PushStyleColor(ImGuiCol_Button, colors.surface1);
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, size * 0.5f);
-        if (ImGui::Button(ICON_FA_ARROW_DOWN, ImVec2(size, size))) {
+        if (ImGui::Button(icon::arrow_down(), ImVec2(size, size))) {
             shownRevision = -3;
         }
         ImGui::PopStyleVar();
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("To the newest");
+            tip("To the newest");
         }
         ImGui::EndChild();
         ImGui::PopStyleColor();
@@ -1771,18 +2069,18 @@ void App::threadBody(Thread& t) {
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0)); // a quiet x, lit on hover
         ImGui::PushStyleColor(ImGuiCol_Text, colors.overlay1);
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
-        if (ImGui::SmallButton(ICON_FA_XMARK)) {
+        if (ImGui::SmallButton(icon::xmark())) {
             drop = static_cast<int>(i);
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Remove from the queue");
+            tip("Remove from the queue");
         }
         ImGui::SameLine(0, 2);
-        if (ImGui::SmallButton(ICON_FA_ARROW_UP)) {
+        if (ImGui::SmallButton(icon::arrow_up())) {
             now = static_cast<int>(i);
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Send now: stops the running turn");
+            tip("Send now: stops the running turn");
         }
         ImGui::PopStyleVar();
         ImGui::PopStyleColor(2);
@@ -1792,7 +2090,7 @@ void App::threadBody(Thread& t) {
                            cut(t.queue[i].text.substr(0, t.queue[i].text.find('\n')), 90).c_str());
     }
     if (drop >= 0) {
-        t.queue.erase(t.queue.begin() + drop);
+        t.dropQueued(static_cast<size_t>(drop));
     } else if (now >= 0) {
         t.sendNow(static_cast<size_t>(now));
     }
@@ -1800,4 +2098,22 @@ void App::threadBody(Thread& t) {
     ImGui::SetCursorPos(ImVec2(left, ImGui::GetCursorPosY() - grown));
     composer(t, width);
     statusLine(t, left);
+}
+
+void App::recordPick(const std::string& key, const std::string& file) {
+    auto& picks = data.picks[key];
+    const long long now = std::time(nullptr);
+    const auto at = std::ranges::find_if(picks, [&](const auto& p) { return std::get<0>(p) == file; });
+    if (at != picks.end()) {
+        ++std::get<1>(*at);
+        std::get<2>(*at) = now;
+    } else {
+        picks.emplace_back(file, 1, now);
+    }
+    constexpr size_t kept = 50;
+    if (picks.size() > kept) { // the longest unused go
+        std::ranges::sort(picks, [](const auto& a, const auto& b) { return std::get<2>(a) > std::get<2>(b); });
+        picks.resize(kept);
+    }
+    Store::saveSettings(dataDir_, data);
 }

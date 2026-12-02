@@ -1,0 +1,6 @@
+# the same kind of table in a narrow window: cells wrap at their column width, alignment colons, a link, a long unbroken string, a table in a list
+DEV="new"
+WINDOW=900x760
+INPUT='24 click 500 400;25 type md | Receipt | Correct | Llama 4 Scout | Mistral Small 3.1 |\n|:---|---:|:---:|---|\n| Sample receipt | 84.80, 2018-01-01 | ✅ 84.80 · 2018-01-01 · currency · `null` | ✅ 84.80 · 2018-01-01 · currency · **null** |\n| Walmart (crumpled photo) | $35.05, 2021-10-16 | ✅ 35.05 USD · 2021-10-16 · `shopping` | ✅ 35.05 USD · 2021-10-16 · **groceries** |\n| Link and hash | [docs](https://example.com) | https://example.com/a/very/long/path/that/does/not/break | 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 |\n| Time per receipt | | 12-13 s | 3-5 s |\n\n- a list item\n\n  | a | b |\n  |---|---|\n  | one | two **bold** |;60 key enter'
+FRAMES=140
+STABLE=30

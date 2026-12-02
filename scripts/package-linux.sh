@@ -11,7 +11,8 @@ version=${IMCODE_VERSION:-$(sed -n 's/^project(imcode VERSION \([0-9.]*\).*/\1/p
 arch=$(uname -m)
 cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
-    -DIMCODE_UPDATER=ON -DIMCODE_VERSION="$version" -DIMCODE_MANIFEST_URL="$IMCODE_MANIFEST_URL"
+    -DIMCODE_UPDATER=ON -DIMCODE_VERSION="$version" -DIMCODE_MANIFEST_URL="${IMCODE_MANIFEST_URL:-}" \
+    -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" # the c++ runtime inside: older distros have an older one
 cmake --build build-release --target imcode
 
 # linuxdeploy bundles the libraries; the type2 runtime runs with fuse2, fuse3 or none
@@ -33,8 +34,9 @@ Exec=imcode %F
 Icon=imcode
 Categories=Development;
 DESKTOP
+cp assets/icon/imcode-256.png build-release/imcode.png # linuxdeploy matches the icon to Icon= by file name
 out="dist/ImCode-$arch.AppImage"
 APPIMAGE_EXTRACT_AND_RUN=1 OUTPUT="$out" LDAI_RUNTIME_FILE="$tools/runtime" "$tools/linuxdeploy" \
-    --appdir "$appdir" --desktop-file build-release/imcode.desktop --icon-file assets/icon/imcode-256.png --output appimage
+    --appdir "$appdir" --desktop-file build-release/imcode.desktop --icon-file build-release/imcode.png --output appimage
 sha256sum "$out" > "$out.sha256"
 echo "$out ($version)"

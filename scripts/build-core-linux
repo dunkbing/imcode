@@ -1,0 +1,29 @@
+#!/bin/sh
+# builds imcode-core for Linux in a container, on an Oracle Linux 8 image so it runs on hosts with glibc 2.28 or newer:
+# build-core-linux/imcode-core-<arch>. ARCH=aarch64 (default) or x86_64; the other one runs under emulation, so build
+# each on a host of its own kind (the x86_64 core on the test host in infra-test: run.sh run). the vcpkg checkout and
+# its builds live in the volume imcode-core-vcpkg-<arch>; remove it when done (docker volume rm imcode-core-vcpkg-<arch>)
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+arch=${ARCH:-aarch64}
+case $arch in
+    aarch64) platform=linux/arm64 ;;
+    x86_64) platform=linux/amd64 ;;
+    *) echo "ARCH: aarch64 or x86_64" >&2; exit 2 ;;
+esac
+mkdir -p "$root/build-core-linux"
+# where vcpkg and its builds live: a docker volume, or a folder (CORE_WORK, absolute) that ci caches
+work=${CORE_WORK:-imcode-core-vcpkg-$arch}
+docker run --rm --platform $platform -v "$root":/src -v "$work":/work oraclelinux:8 sh -ec '
+    dnf -y -q install oracle-epel-release-el8 >/dev/null
+    dnf -y -q --enablerepo=ol8_developer_EPEL --enablerepo=ol8_codeready_builder install gcc-toolset-13-gcc-c++ git cmake make ninja-build perl-core curl zip unzip tar pkgconf-pkg-config kernel-headers >/dev/null
+    . /opt/rh/gcc-toolset-13/enable
+    export VCPKG_FORCE_SYSTEM_BINARIES=1 VCPKG_DEFAULT_BINARY_CACHE=/work/archives
+    mkdir -p /work/archives
+    [ -d /work/vcpkg ] || git clone -q https://github.com/microsoft/vcpkg /work/vcpkg
+    [ -x /work/vcpkg/vcpkg ] || /work/vcpkg/bootstrap-vcpkg.sh -disableMetrics >/dev/null
+    cmake -S /src/core -B /work/build -G Ninja -DCMAKE_TOOLCHAIN_FILE=/work/vcpkg/scripts/buildsystems/vcpkg.cmake
+    cmake --build /work/build
+    strip -o /src/build-core-linux/imcode-core-'$arch' /work/build/imcode-core
+'
+file "$root/build-core-linux/imcode-core-$arch" 2>/dev/null || true

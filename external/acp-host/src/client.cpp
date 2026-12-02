@@ -144,6 +144,7 @@ void AcpClient::onInitialized(const acp::Response& r) {
     }
     const auto init = acp::InitializeResult::fromJson(r.result);
     loadSession_ = init.agentCapabilities.loadSession;
+    steering_ = init.meta.is_object() && init.meta.value("steering", nlohmann::json::object()).value("supported", false);
     resumeSession_ = init.agentCapabilities.sessionResume;
     listSessions_ = init.agentCapabilities.sessionList;
     authMethods_ = init.authMethods;
@@ -413,6 +414,23 @@ void AcpClient::prompt(const json& contentBlocks) {
         }
         pushEvent({.type = AcpEvent::Type::TurnEnded, .text = r.result.value("stopReason", "")});
     });
+}
+
+void AcpClient::steer(const json& contentBlocks) {
+    if (!steering_ || !isRunning() || !isSessionReady()) {
+        pushEvent({.type = AcpEvent::Type::SteerResult, .text = "unsupported"});
+        return;
+    }
+    // promptRequired: an idle agent does not start a turn of its own, the app sends it as a prompt
+    conn_->request("_session/steering",
+                   {{"sessionId", sessionId()}, {"prompt", contentBlocks}, {"_meta", {{"steering", {{"idleBehavior", "promptRequired"}}}}}},
+                   [this](acp::Response r) {
+                       if (!r.ok()) {
+                           pushEvent({.type = AcpEvent::Type::SteerResult, .text = "error", .reason = r.error->describe()});
+                           return;
+                       }
+                       pushEvent({.type = AcpEvent::Type::SteerResult, .text = r.result.value("outcome", "")});
+                   });
 }
 
 void AcpClient::listSessions() {

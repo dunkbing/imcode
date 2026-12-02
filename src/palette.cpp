@@ -1,3 +1,4 @@
+#include "tip.hpp"
 #include "app.hpp"
 #include "trace.hpp"
 #include "home.hpp"
@@ -6,6 +7,7 @@
 #include "imshell/button.hpp"
 #include "imshell/components.hpp"
 #include "colors.hpp"
+#include "imgui_internal.h" // the input's caret
 #include <algorithm>
 #include <climits>
 #include <cstdlib>
@@ -18,6 +20,7 @@ namespace {
     struct Row {
         std::string icon, title, detail;
         bool live = false; // a host the app holds a connection to: a green dot
+        std::vector<int> hits; // the typed characters found in the title, drawn in colour
     };
 
     bool matches(const std::string& text, const std::string& query) {
@@ -26,6 +29,29 @@ namespace {
                                    std::tolower(static_cast<unsigned char>(b));
                         }).begin();
         return query.empty() || it != text.end();
+    }
+
+    // a subsequence match, case blind: hits are the matched byte offsets; the score favours a prefix, a word start and runs. -1 = no match
+    int fuzzy(const std::string& text, const std::string& query, std::vector<int>& hits) {
+        hits.clear();
+        int score = 0, run = 0;
+        size_t at = 0;
+        for (const char q : query) {
+            const char lower = static_cast<char>(std::tolower(static_cast<unsigned char>(q)));
+            while (at < text.size() && std::tolower(static_cast<unsigned char>(text[at])) != lower) {
+                ++at;
+                run = 0;
+            }
+            if (at == text.size()) {
+                return -1;
+            }
+            const bool start = at == 0 || !std::isalnum(static_cast<unsigned char>(text[at - 1]));
+            score += 1 + (at == hits.size() ? 8 : 0) + (start ? 4 : 0) + 2 * run;
+            hits.push_back(static_cast<int>(at));
+            ++run;
+            ++at;
+        }
+        return score - static_cast<int>(text.size()) / 8;
     }
 
     std::vector<std::string> localDirs(const std::string& path, std::string& error) {
@@ -81,14 +107,20 @@ void App::paletteGo(const std::string& host, std::string path) {
         auto dirs = localDirs(abs.string(), error);
         if (!error.empty()) {
             p.error = error;
+            p.typed = false;
             return;
         }
         p.host.clear();
         p.dir = abs.string();
         p.dirs = std::move(dirs);
         p.step = Palette::Step::Browse;
-        p.query.clear();
-        p.selected = 0;
+        if (!std::exchange(p.typed, false)) { // a typed path keeps the field as typed
+            ++p.arrivals;
+            p.requested = p.dir;
+            p.query.clear();
+            p.selected = 0;
+            p.focus = true;
+        }
         return;
     }
     p.op.start([host, path, secret = p.secret] {
@@ -144,18 +176,26 @@ void App::paletteDraw() {
             p.step = Palette::Step::Host;
         }
         if (!got.ok) {
+            p.typed = false; // the typed path stays in the field, with the error below
             return;
         }
         if (p.step == Palette::Step::Host || p.dir.empty()) {
             p.home = got.path; // the first listing of a host is its home folder
         }
         p.dir = got.path;
+        const bool typed = std::exchange(p.typed, false); // a typed path: the field is the user's, left alone
+        if (!typed) {
+            ++p.arrivals;
+            p.requested = got.path;
+            p.query.clear();
+        }
         p.dirs = std::move(got.dirs);
         p.step = Palette::Step::Browse;
-        p.query.clear();
         p.secret.clear();
-        p.selected = 0;
-        p.focus = true;
+        if (!typed) {
+            p.selected = 0;
+            p.focus = true;
+        }
     });
 
     // the rows of this step, narrowed by what is typed
@@ -166,6 +206,7 @@ void App::paletteDraw() {
     constexpr int terminalRow = INT_MIN; // or the terminal toggle
     constexpr int settingsRow = INT_MIN + 1;
     constexpr int logRow = INT_MIN + 2;
+    constexpr int linkRow = INT_MIN + 3;
     if (p.step == Palette::Step::Actions) {
         hint = "Search commands, projects, and threads...";
         heading = "Actions";
@@ -175,15 +216,16 @@ void App::paletteDraw() {
                 targets.push_back(target);
             }
         };
-        offer({ICON_FA_FOLDER_PLUS, "Add project", "A folder here or on another machine"}, -1);
-        offer({ICON_FA_GEAR, "Settings", "Look, agents, machines, alerts"}, settingsRow);
+        offer({icon::folder_plus(), "Add project", "A folder here or on another machine"}, -1);
+        offer({icon::gear(), "Settings", "Look, agents, machines, alerts"}, settingsRow);
         if (current >= 0) {
-            offer({ICON_FA_TERMINAL, "Toggle terminal", "A shell in this thread's folder"}, terminalRow);
-            offer({ICON_FA_LIST, "Agent log", "Every line sent to and from the agent"}, logRow);
+            offer({icon::terminal(), "Toggle terminal", "A shell in this thread's folder"}, terminalRow);
+            offer({icon::list(), "Agent log", "Every line sent to and from the agent"}, logRow);
+            offer({icon::link(), "Open link or forward port", "A URL, or a port on this thread's machine"}, linkRow);
         }
         for (int i = 0; i < static_cast<int>(data.projects.size()); ++i) {
             const auto& project = data.projects[i];
-            offer({ICON_FA_PEN_TO_SQUARE,
+            offer({icon::pen_to_square(),
                    "New thread in " + fs::path(project.cwd).filename().string(),
                    project.host.empty() ? project.cwd : project.host + ":" + project.cwd},
                   i);
@@ -191,15 +233,15 @@ void App::paletteDraw() {
         for (int i = 0; i < static_cast<int>(data.threads.size()); ++i) {
             const Thread& t = *data.threads[i];
             if (!t.title.empty()) {
-                offer({ICON_FA_ARROW_UP, cut(t.title, 60),
+                offer({icon::arrow_up(), cut(t.title, 60),
                        fs::path(t.projectDir()).filename().string()},
                       -2 - i);
             }
         }
     } else if (p.step == Palette::Step::Sources) {
         for (const Row& row :
-             {Row{ICON_FA_FOLDER_PLUS, "Local folder", "Browse a folder on this machine"},
-              Row{ICON_FA_SERVER, "Remote project", "A folder on another machine, over ssh"}}) {
+             {Row{icon::folder_plus(), "Local folder", "Browse a folder on this machine"},
+              Row{icon::server(), "Remote project", "A folder on another machine, over ssh"}}) {
             if (matches(row.title, p.query)) {
                 rows.push_back(row);
             }
@@ -226,20 +268,34 @@ void App::paletteDraw() {
                 if (there > 0) {
                     detail += (detail.empty() ? "" : "  ·  ") + std::to_string(there) + (there == 1 ? " project" : " projects");
                 }
-                rows.push_back({ICON_FA_SERVER, name, detail, live});
+                rows.push_back({icon::server(), name, detail, live});
             }
         }
+    } else if (p.step == Palette::Step::Link) {
+        hint = "A URL, or a port (3000)";
+        heading = "Link";
     } else {
-        hint = "Filter, or type a path";
+        hint = "Type a path";
         heading = "Directories";
-        if (!p.dir.empty() && p.dir != "/" && p.query.empty()) { // while filtering, enter takes the first match
-            rows.push_back({ICON_FA_TURN_UP, "..", ""});
-        }
+        // the field holds the whole path: what follows its last slash filters the folder before it
+        const std::string tail = p.query.substr(p.query.rfind('/') == std::string::npos ? 0 : p.query.rfind('/') + 1);
+        std::vector<std::pair<int, Row>> scored;
         for (const auto& name : p.dirs) {
+            Row row{icon::folder(), name, ""};
             // hidden folders only when asked for by a leading dot
-            if (matches(name, p.query) && (!name.starts_with(".") || p.query.starts_with("."))) {
-                rows.push_back({ICON_FA_FOLDER, name, ""});
+            if (name.starts_with(".") && !tail.starts_with(".")) {
+                continue;
             }
+            if (const int score = fuzzy(name, tail, row.hits); score >= 0) {
+                scored.emplace_back(score, std::move(row));
+            }
+        }
+        std::ranges::stable_sort(scored, std::greater<>{}, &std::pair<int, Row>::first);
+        if (!p.dir.empty() && p.dir != "/" && tail.empty()) {
+            rows.push_back({icon::turn_up(), "..", ""});
+        }
+        for (auto& [score, row] : scored) {
+            rows.push_back(std::move(row));
         }
     }
     p.selected = std::clamp(p.selected, 0, std::max(0, static_cast<int>(rows.size()) - 1));
@@ -248,32 +304,49 @@ void App::paletteDraw() {
     const bool browsing = p.step == Palette::Step::Browse;
     bool back = false;
     if (!p.direct) {
-        back = imshell::IconButton(ICON_FA_ARROW_LEFT);
+        back = imshell::IconButton(icon::arrow_left());
     }
     ImGui::SameLine();
     if (browsing) {
-        std::string shown = p.dir.empty() ? "..." : p.dir == "/" ? "/" : p.dir + "/";
-        if (!p.home.empty() && shown.starts_with(p.home)) {
-            shown.replace(0, p.home.size(), "~");
+        if (!p.host.empty()) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(colors.subtext0, "%s:", p.host.c_str());
+            ImGui::SameLine();
         }
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(colors.subtext0, "%s%s%s", p.host.c_str(), p.host.empty() ? "" : ":",
-                           shown.c_str());
-        ImGui::SameLine();
     }
+    // a folder as shown in the field: under home as ~/..., always ending in a slash
+    const auto tilde = [&](const std::string& dir) {
+        if (dir.empty()) {
+            return std::string();
+        }
+        if (dir == "/") {
+            return dir;
+        }
+        if (!p.home.empty() && (dir == p.home || dir.starts_with(p.home + "/"))) {
+            return "~" + dir.substr(p.home.size()) + "/";
+        }
+        return dir + "/";
+    };
     const float addWidth = browsing ? 90.0f : 0.0f;
     const std::string before = p.query;
     // a field being edited ignores changes to its text: when a step or a folder change
     // empties it, it becomes a new field
     static std::string shownFor;
     static int fieldId = 0;
-    const std::string where = std::to_string(static_cast<int>(p.step)) + p.host + "\n" + p.dir;
+    const std::string where = std::to_string(static_cast<int>(p.step)) + p.host + "\n" + std::to_string(p.arrivals);
     if (where != shownFor) {
         shownFor = where;
         ++fieldId;
-        p.query.clear();
+        if (!p.carry.empty()) { // a typed path whose folder is now listed
+            p.query = std::exchange(p.carry, "");
+        } else if (browsing) { // the field holds the whole path, ready to edit
+            p.query = tilde(p.dir);
+        } else {
+            p.query.clear();
+        }
         p.focus = true;
     }
+    const bool fresh = p.focus; // the field takes the keyboard this frame: ImGui selects all its text then
     ImGui::PushID(fieldId);
     if (std::exchange(p.focus, false)) {
         ImGui::SetKeyboardFocusHere();
@@ -283,9 +356,30 @@ void App::paletteDraw() {
                                 .width = ImGui::GetContentRegionAvail().x - addWidth -
                                          (browsing ? ImGui::GetStyle().ItemSpacing.x : 0),
                                 .flags = ImGuiInputTextFlags_EnterReturnsTrue});
+    if (fresh && browsing) { // the caret goes after the path, so the next key adds to it instead of replacing it
+        if (ImGuiInputTextState* st = ImGui::GetInputTextState(ImGui::GetActiveID())) {
+            st->SetSelection(st->TextLen, st->TextLen);
+        }
+    }
     ImGui::PopID();
     if (p.query != before) {
         p.selected = 0;
+    }
+    // a typed path follows to its folder, once per change: the part up to the last slash is listed, what follows filters it
+    if (browsing && !p.op.isRunning() && p.query != before && p.query.find('/') != std::string::npos) {
+        std::string base = p.query.substr(0, p.query.rfind('/'));
+        if (base.empty()) {
+            base = "/"; // "/x" is under the root
+        } else if (base == "~" || base.starts_with("~/")) {
+            base = p.home + base.substr(1);
+        } else if (!base.starts_with("/")) {
+            base = p.home + "/" + base; // a relative path starts at home, like the field did before it was selected and typed over
+        }
+        if (base != p.requested) {
+            p.requested = base;
+            p.typed = true;
+            paletteGo(p.host, base);
+        }
     }
     const ImGuiIO& io = ImGui::GetIO();
     bool add = false;
@@ -293,7 +387,7 @@ void App::paletteDraw() {
         ImGui::SameLine();
         add = imshell::Button("Add", imshell::ButtonVariant::Primary, ImVec2(addWidth, 0));
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Add this folder (Cmd/Ctrl+Enter)");
+            tip("Add this folder (Cmd/Ctrl+Enter)");
         }
         if (enter && (io.KeySuper || io.KeyCtrl)) {
             add = true;
@@ -310,6 +404,9 @@ void App::paletteDraw() {
     }
     if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) {
         --p.selected;
+    }
+    if (browsing && ImGui::IsKeyPressed(ImGuiKey_Tab)) {
+        enter = true; // completes the selected folder
     }
     if (!p.direct && ImGui::IsKeyPressed(ImGuiKey_Backspace) && before.empty()) {
         back = true;
@@ -340,7 +437,24 @@ void App::paletteDraw() {
         // icons differ in width: the titles start in one column
         ImGui::TextUnformatted(rows[i].icon.c_str());
         ImGui::SameLine(at.x + 10 + 30);
-        ImGui::TextUnformatted(rows[i].title.c_str());
+        if (rows[i].hits.empty()) {
+            ImGui::TextUnformatted(rows[i].title.c_str());
+        } else { // runs of matched and plain characters, side by side
+            const std::string& title = rows[i].title;
+            size_t from = 0;
+            while (from < title.size()) {
+                const bool hit = std::ranges::find(rows[i].hits, static_cast<int>(from)) != rows[i].hits.end();
+                size_t to = from + 1;
+                while (to < title.size() && (std::ranges::find(rows[i].hits, static_cast<int>(to)) != rows[i].hits.end()) == hit) {
+                    ++to;
+                }
+                if (from > 0) {
+                    ImGui::SameLine(0, 0);
+                }
+                ImGui::TextColored(hit ? colors.blue : colors.text, "%.*s", static_cast<int>(to - from), title.c_str() + from);
+                from = to;
+            }
+        }
         if (rows[i].live) {
             const ImVec2 end = ImGui::GetItemRectMax();
             const float r = 3.5f;
@@ -377,7 +491,11 @@ void App::paletteDraw() {
     bool close = ImGui::IsKeyPressed(ImGuiKey_Escape);
     if (p.step == Palette::Step::Actions) {
         close |= back && before.empty() && !ImGui::IsKeyPressed(ImGuiKey_Backspace);
-        if (picked >= 0 && targets[picked] == -1) {
+        if (picked >= 0 && targets[picked] == linkRow) {
+            p.step = Palette::Step::Link;
+            p.query.clear();
+            p.focus = true;
+        } else if (picked >= 0 && targets[picked] == -1) {
             p.step = Palette::Step::Sources;
             p.query.clear();
             p.focus = true;
@@ -390,7 +508,7 @@ void App::paletteDraw() {
             } else if (targets[picked] == settingsRow) {
                 settingsWant = true;
             } else if (targets[picked] >= 0) {
-                newThread(targets[picked]);
+                newThread(targets[picked], "", "palette");
             } else {
                 select(-2 - targets[picked]);
             }
@@ -416,6 +534,15 @@ void App::paletteDraw() {
             p.host = picked >= 0 && !(enter && rows.empty()) ? rows[picked].title : Ssh::destination(p.query);
             paletteGo(p.host, "");
         }
+    } else if (p.step == Palette::Step::Link) {
+        if (back) {
+            p.step = Palette::Step::Actions;
+            p.query.clear();
+            p.focus = true;
+        } else if (enter && !p.query.empty() && current >= 0) {
+            close = true;
+            openLink(data.threads[current]->host, p.query);
+        }
     } else {
         if (back) {
             p.step = p.host.empty() ? Palette::Step::Sources : Palette::Step::Host;
@@ -424,14 +551,13 @@ void App::paletteDraw() {
         } else if (add) {
             const int index = addProject(p.host, p.dir);
             close = true;
-            newThread(index);
-        } else if (enter && (p.query.starts_with("/") || p.query.starts_with("~"))) {
-            paletteGo(p.host, p.query); // a typed path
-            p.focus = true;
+            newThread(index, "", "palette");
         } else if (picked >= 0) {
             const std::string& name = rows[picked].title;
-            paletteGo(p.host, name == ".." ? fs::path(p.dir).parent_path().string()
-                                           : (p.dir == "/" ? "" : p.dir) + "/" + name);
+            const std::string target = name == ".." ? fs::path(p.dir).parent_path().string() : (p.dir == "/" ? "" : p.dir) + "/" + name;
+            p.requested = target;
+            p.carry = tilde(target); // the field shows the folder just entered, ready for the next segment
+            paletteGo(p.host, target);
             p.focus = true;
         }
     }

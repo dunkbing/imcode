@@ -1,0 +1,5 @@
+# a Shift that imgui holds while the os says it is up must not make Left extend a selection: the selection collapses
+DEV="new"
+INPUT="12 type abcdef ghi;16 key shift+left;20 key shift+left;24 key shift+left;28 stuck-shift;34 key left"
+FRAMES=50
+EXPECT='shift imgui=true os=false'

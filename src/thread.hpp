@@ -5,6 +5,7 @@
 #include "acp_host/host.hpp"
 #include "diff.hpp"
 #include "history.hpp"
+#include "session_lock.hpp"
 #include "trace.hpp"
 #include <map>
 #include <memory>
@@ -38,6 +39,7 @@ struct Item {
     std::string choice;
     bool terminalSignIn = false; // a terminal sign-in is open: offer Continue
     bool resumeChoice = false;   // Error: the session could not be resumed; offer to try again or start over
+    std::string details;         // Error: the rest of what the agent printed, behind "Show details"
     bool loadEarlier = false;    // Info: a button reads more of the transcript
     // TurnChanges: the folder before and after a turn (git trees), and what differs
     std::string treeFrom, treeTo;
@@ -75,9 +77,14 @@ public:
     struct Queued {
         std::string text;
         std::vector<std::string> files;
+        long long at = 0; // when it was queued (ms since start): the trace says how long it waited
     };
     std::vector<Queued> queue; // sent one by one as turns end
     std::string terminalCommand;    // a sign-in to run in this thread's terminal: taken by the app
+    // the window's watch on a sign-in it typed into the terminal: the command (to retry), whether its end marker is awaited, its exit code
+    std::string signInCommand;
+    bool signInWatch = false;
+    int signInExit = 0;
     std::vector<acp::ConfigOption> config; // model, mode, ... as the agent offers them
     // a new thread starts with what was last picked for its agent: option id -> value, applied
     // as the options arrive. `picked` is what the user chose here, taken by the app to remember
@@ -92,6 +99,29 @@ public:
     // terminal); asked once when the session opens. taken by the app, which lists them
     std::vector<acp::SessionInfo> found;
 
+    // a mirror: the thread is run by a core elsewhere (docs/core.md). its fields are filled from the
+    // core's events and every action is a call; no agent starts here
+    class Link {
+    public:
+        virtual ~Link() = default;
+        virtual void call(const std::string& thread, const std::string& method, nlohmann::json params) = 0;
+    };
+    void attach(Link* link, std::string id) {
+        link_ = link;
+        linkId_ = std::move(id);
+    }
+    [[nodiscard]] bool mirrored() const { return link_ != nullptr; }
+    void applyRecord(const nlohmann::json& record);                  // fields from the core's record or a diff of it
+    void applyItems(size_t from, std::vector<Item> items);           // the transcript from `from` on
+    // changes the user makes to the list entry: here, and on the core when mirrored
+    void rename(const std::string& to);
+    void setPinned(bool on);
+    void setArchived(bool on);
+    void markRead();
+    void dropQueued(size_t index);
+    void setWorktree(bool on);
+    void requestRemove();         // mirrored: the core removes it and tells every window
+
     // the project this belongs to: its folder, also when the work happens in a worktree
     [[nodiscard]] const std::string& projectDir() const {
         return root.empty() ? cwd : root;
@@ -102,6 +132,9 @@ public:
     void open();
     // its agent is needed now (the model picker, the slash commands): started if it is not
     void wake();
+    // a thread whose agent went down with its ssh connection, with the host reachable again: the window starts the agent so the
+    // resume (seconds on a long transcript) is over before the next message, not after it
+    [[nodiscard]] bool wantsReconnect() const;
     // after a failed resume: the same session again, or a new one in its place
     void retryResume();
     void startOver();
@@ -112,14 +145,14 @@ public:
     bool errored = false; // the last turn or start ended in an error: shown in the list until the next message
     bool unread = false; // a turn ended and the thread has not been looked at since
     [[nodiscard]] bool hasAgent() const {
-        return acp_ != nullptr;
+        return link_ ? view_.agentOn : acp_ != nullptr;
     }
     // another client (the agent's cli) is writing this conversation on this machine: shown
     // live from its transcript, read only, until it has been quiet for a while
     // read only while the other client wrote recently; followed (not read only) while it is
     // quiet, so it is noticed when the user carries on there
     [[nodiscard]] bool watching() const {
-        return watching_ && live_;
+        return link_ ? view_.watching : watching_ && live_;
     }
     // files: local paths. on this machine images go along as pictures, other files as links; on a
     // host every file goes as a link to its copy there
@@ -128,7 +161,7 @@ public:
     void preUploaded(const std::map<std::string, std::string>& remote) {
         uploaded_.remote.insert(remote.begin(), remote.end());
     }
-    void cancel();
+    void cancel(const char* by = "user"); // `by` goes to the trace: who asked
     // a queued message goes ahead of the rest right away: the running turn is stopped for it
     void sendNow(size_t queued);
     void setConfig(const std::string& id, const std::string& value);
@@ -138,18 +171,18 @@ public:
 
     [[nodiscard]] bool starting() const;    // the agent is coming up: no session yet
     [[nodiscard]] std::string startStep() const; // which part of coming up it is on
-    [[nodiscard]] bool reconnecting() const { return acp_ && keepHistory_ && replaying_; } // restarting under what is on screen
+    [[nodiscard]] bool reconnecting() const { return link_ ? view_.reconnecting : acp_ && keepHistory_ && replaying_; } // restarting under what is on screen
     // a remote thread with nothing to show yet: its transcript is on its way
-    [[nodiscard]] bool loadingHistory() const { return items.empty() && !host.empty() && (tailOp_.isRunning() || connectOp_.isRunning() || (acp_ && replaying_)); }
+    [[nodiscard]] bool loadingHistory() const { return link_ ? view_.loadingHistory : items.empty() && !host.empty() && (tailOp_.isRunning() || connectOp_.isRunning() || (acp_ && replaying_)); }
     [[nodiscard]] bool refreshing() const { return tailCached_ && tailOp_.isRunning(); } // the cache is shown, the host is asked
     [[nodiscard]] double loadingMs() const { return tailAt_ > 0 ? trace::nowMs() - tailAt_ : 0; }
     [[nodiscard]] bool busy() const;       // a turn is running, or waits for the session
     [[nodiscard]] bool needsAnswer() const; // an unanswered permission or sign-in
     [[nodiscard]] bool newSession() const { // started new: its session id is not a saved conversation
-        return newSession_;
+        return link_ ? view_.newSession : newSession_;
     }
     [[nodiscard]] bool replaying() const { // a saved conversation is coming back in
-        return replaying_;
+        return link_ ? view_.replaying : replaying_;
     }
     [[nodiscard]] int revision() const {    // bumps when items change: scroll to the end
         return revision_;
@@ -187,6 +220,7 @@ private:
     bool newSession_ = false; // the agent was started without a saved session
     long long ownSavedAt_ = 0;
     bool queued_ = false; // a prompt waits for the session
+    bool signedIn_ = false; // a terminal sign-in finished: say so once the session is up
     // a remote host is reached off the ui thread: the result is the error, empty when
     // connected. what was sent meanwhile waits in heldPrompt_
     AcpHost::AsyncOp<std::string> connectOp_;
@@ -214,22 +248,31 @@ private:
     bool uploadDropped_ = false; // stopped meanwhile: the message is not sent
     Uploaded uploaded_;          // answers for the re-entered send()
     bool sendNow_ = false; // the turn was stopped for a queued message: the queue moves on
+    Queued steerPending_;     // "send now" handed to the agent as a steer: asked again as a stop when it cannot take it
+    bool steering_ = false;
     bool bunTried_ = false; // the managed bun was asked for once
     std::string turnBefore_; // the folder as the running turn found it (a git tree); empty: not a repository
     bool watching_ = false; // following the transcript
     bool live_ = false;     // and it was written recently
-    size_t tailBytes_ = 512 * 1024; // how much of the end of a transcript is read at first; "load earlier" grows it
+    size_t tailBytes_ = 4 * 1024 * 1024; // how much of the end of a transcript is read at first; "load earlier" grows it
     bool earlierWanted_ = false;
     bool keepHistory_ = false; // the transcript is on screen: the agent's replay of it is dropped
+    bool reconnectWanted_ = false; // the agent was lost with the connection: start it again once the host answers
+    bool flushPending_ = false; // a turn ended while something else held the queue: it goes as soon as that is over
+    std::unique_ptr<SessionLock> sessionLock_; // held while this thread's agent lives: one agent per session id on a machine
     double traceStartedAt_ = 0, traceSentAt_ = 0; // trace.hpp: when the agent was launched, when the turn began
     bool emptyNoted_ = false; // the "nothing to show" line was added
     [[nodiscard]] bool writtenElsewhere() const; // the transcript was written lately, and not by this app
     void leaveWatch();                           // carry on here: the agent starts, the transcript stays
 public:
     [[nodiscard]] bool following() const { // the transcript is on screen, no agent yet
-        return watching_;
+        return link_ ? view_.following : watching_;
     }
     void loadEarlier() { // from the view: done in poll(), not while the items are drawn
+        if (link_) {
+            link_->call(linkId_, "thread.loadEarlier", {});
+            return;
+        }
         earlierWanted_ = true;
     }
 private:
@@ -237,6 +280,7 @@ private:
     size_t watchOffset_ = 0;
     bool catchingUp_ = false; // the last read was a full one: there is more
     long long watchCheckMs_ = 0;
+    long long cancelAtMs_ = 0; // the user stopped a turn: an exit just after is that
     bool watch(); // start following the transcript; false when there is none
     void follow(); // what the followed transcript gained since the last look
     // while this app's agent sits idle: the transcript growing means another client writes it
@@ -245,5 +289,13 @@ private:
     void noticeElsewhere();
     std::vector<std::string> heldFiles_;
     bool changed_ = false;
+    Link* link_ = nullptr; // set: a mirror
+    std::string linkId_;
+    long long wakeAt_ = 0;
+    struct View { // what a mirror cannot work out for itself
+        bool busy = false, starting = false, replaying = false, agentOn = false, following = false, watching = false, newSession = false,
+             reconnecting = false, loadingHistory = false;
+        std::string startStep;
+    } view_;
     int revision_ = 0;
 };

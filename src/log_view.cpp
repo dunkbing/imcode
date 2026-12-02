@@ -54,7 +54,7 @@ void App::logDraw() {
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(colors.overlay1, "%zu lines", count);
     ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - button);
-    bool close = imshell::IconButton(ICON_FA_XMARK, imshell::ButtonVariant::Secondary, ImVec2(button, button));
+    bool close = imshell::IconButton(icon::xmark(), imshell::ButtonVariant::Secondary, ImVec2(button, button));
     ImGui::Spacing();
 
     static int selected = -1;
@@ -87,7 +87,7 @@ void App::logDraw() {
                 const float y = start.y + (22 - ImGui::GetTextLineHeight()) / 2;
                 draw->AddText(ImVec2(start.x + 4, y), ImGui::GetColorU32(colors.overlay0), head);
                 draw->AddText(ImVec2(start.x + 92, y), ImGui::GetColorU32(tone),
-                              line.dir == '>' ? ICON_FA_ARROW_RIGHT : line.dir == '<' ? ICON_FA_ARROW_LEFT : ICON_FA_TRIANGLE_EXCLAMATION);
+                              line.dir == '>' ? icon::arrow_right() : line.dir == '<' ? icon::arrow_left() : icon::triangle_exclamation());
                 draw->PushClipRect(ImVec2(start.x + 116, start.y), end, true);
                 draw->AddText(ImVec2(start.x + 116, y), ImGui::GetColorU32(colors.text), line.text.c_str());
                 draw->PopClipRect();
@@ -108,7 +108,7 @@ void App::logDraw() {
         const auto parsed = nlohmann::json::parse(raw, nullptr, false);
         const std::string pretty = parsed.is_discarded() ? raw : parsed.dump(2);
         ImGui::Separator();
-        if (ImGui::SmallButton(ICON_FA_COPY "  Copy")) {
+        if (ImGui::SmallButton(icon::label(icon::copy(), "  Copy").c_str())) {
             ImGui::SetClipboardText(raw.c_str());
         }
         if (ImGui::BeginChild("##detail", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar)) {

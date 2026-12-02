@@ -1,5 +1,6 @@
 // the history of the open thread's repository: commits with a branch graph; enter or a
 // double click shows what a commit changed
+#include "tip.hpp"
 #include "app.hpp"
 
 #include "imshell/button.hpp"
@@ -105,11 +106,12 @@ void App::graphDraw() {
     ImGui::PopFont();
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
+    const float countAt = ImGui::GetCursorPosX();
     if (!g.commits.empty()) {
         ImGui::TextColored(colors.overlay1, "%zu%s commits", g.commits.size(), g.done ? "" : "+");
     }
     if (!g.path.empty()) {
-        ImGui::SameLine();
+        ImGui::SameLine(countAt + ImGui::CalcTextSize("00000+ commits").x + 12); // the count keeps its width as it grows
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(colors.blue, "%s", g.path.c_str());
     }
@@ -162,17 +164,17 @@ void App::graphDraw() {
         more(); // look through the whole history, a page at a time
     }
     ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - 2 * button - 6);
-    if (imshell::IconButton(ICON_FA_ROTATE, imshell::ButtonVariant::Secondary, ImVec2(button, button))) {
+    if (imshell::IconButton(icon::rotate(), imshell::ButtonVariant::Secondary, ImVec2(button, button))) {
         g.commits.clear();
         g.rows.clear();
         g.done = false;
         g.reload = true;
     }
     if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Read again");
+        tip("Read again");
     }
     ImGui::SameLine(0, 6);
-    bool close = imshell::IconButton(ICON_FA_XMARK, imshell::ButtonVariant::Secondary, ImVec2(button, button));
+    bool close = imshell::IconButton(icon::xmark(), imshell::ButtonVariant::Secondary, ImVec2(button, button));
     ImGui::Spacing();
 
     bool open = false;
@@ -240,7 +242,7 @@ void App::graphDraw() {
                 ImGui::TextUnformatted(d.hash.c_str());
                 if (ImGui::IsItemHovered()) {
                     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    ImGui::SetTooltip("Copy");
+                    tip("Copy");
                 }
                 if (ImGui::IsItemClicked()) {
                     ImGui::SetClipboardText(d.hash.c_str());
@@ -383,7 +385,7 @@ void App::graphDraw() {
             draw->AddText(ImVec2(end.x - 46, textY), faded(colors.overlay0), ago(e.time).c_str());
             draw->PopClipRect();
             if (ImGui::IsItemHovered() && !g.expanded) {
-                ImGui::SetTooltip("%s  %s", e.hash.substr(0, 10).c_str(), e.subject.c_str());
+                tip("%s  %s", e.hash.substr(0, 10).c_str(), e.subject.c_str());
             }
             if (opened) {
                 // the detail: the commit at the left, its files at the right

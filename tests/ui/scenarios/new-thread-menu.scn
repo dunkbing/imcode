@@ -1,0 +1,9 @@
+# the title bar's New thread: one button that opens the agents; the keyboard (down, enter) and a click both start a
+# thread with the one picked, which is then the one kept
+DEV="none"
+LASTAGENT="gemini"
+INPUT="10 click 199 18;16 key down;20 key enter;30 click 199 18;36 click 250 134"
+FRAMES=50
+EXPECT='act  new-thread  agent=gemini via=menu
+act  new-thread  agent=codex via=menu'
+ABSENT='"lastAgent":"gemini"'

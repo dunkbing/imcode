@@ -6,7 +6,8 @@
 #include <string_view>
 #include <utility>
 
-#ifdef __APPLE__
+#include "platform.hpp"
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
 #include <CoreServices/CoreServices.h>
 #include <climits>
 #include <cstdlib>
@@ -118,7 +119,7 @@ bool decode(const std::string& line, FolderChanges& changes) {
     return false;
 }
 
-#ifdef __APPLE__
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
 
 std::string helperPlatform() {
 #if defined(__aarch64__)

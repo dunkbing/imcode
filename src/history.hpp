@@ -19,6 +19,9 @@ namespace History {
     // the same for a host reached over ssh (one shell command, run there). empty when it
     // cannot be reached or has none
     std::vector<Found> scanRemote(const std::string& host, int perFolder = 5);
+    // the sessions of known projects on a host (their folders are not guessed): a project added later, or a conversation
+    // continued from another machine, shows up without a new import
+    std::vector<Found> scanRemoteProjects(const std::string& host, const std::vector<std::string>& cwds, int perFolder = 5);
     // what the shell command of scanRemote printed: "@@imcode<TAB>mtime<TAB>path" before
     // each file's first lines. the folders are not checked
     std::vector<Found> parseRemote(const std::string& output, int perFolder = 5);

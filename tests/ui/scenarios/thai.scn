@@ -1,0 +1,4 @@
+# Thai text: the base fonts have no Thai, a system Thai font is merged in. vowels and tone marks sit over and under their consonants
+DEV="new"
+INPUT="24 click 700 380;25 type ก็ ที่ ผู้ น้ำ ภาษาไทย สวัสดีครับ ฉันรักการเขียนโปรแกรม ตัวอย่างข้อความภาษาไทยที่ยาวมากและไม่มีช่องว่างเพื่อทดสอบการตัดบรรทัดในหน้าต่างแชท ดีมาก;60 key enter;100 type น้ำใจ ที่นี่"
+FRAMES=140

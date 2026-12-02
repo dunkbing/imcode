@@ -413,6 +413,30 @@ namespace History {
         return found;
     }
 
+    std::vector<Found> scanRemoteProjects(const std::string& host, const std::vector<std::string>& cwds, int perFolder) {
+        trace::Span traced_("history.scan-remote-projects", host, 0);
+        if (cwds.empty()) {
+            return {};
+        }
+        // claude names a project's folder after its path (every character that is not a letter or digit becomes -):
+        // the newest files of each project, and codex's newest overall (its folders are by date)
+        std::string list = "{ for d in";
+        for (const auto& cwd : cwds) {
+            std::string name;
+            for (const char c : cwd) {
+                name += std::isalnum(static_cast<unsigned char>(c)) ? c : '-';
+            }
+            list += " \"$HOME\"/.claude/projects/" + quoted(std::as_const(name));
+        }
+        list += "; do ls -t \"$d\"/*.jsonl 2>/dev/null | head -" + std::to_string(perFolder) + "; done;"
+                " ls -t \"$HOME\"/.codex/sessions/*/*/*/rollout-*.jsonl 2>/dev/null | head -60; } | while IFS= read -r f; do"
+                " t=$(stat -c %Y \"$f\" 2>/dev/null || stat -f %m \"$f\" 2>/dev/null);"
+                " printf '@@imcode\\t%s\\t%s\\n' \"$t\" \"$f\"; head -n 80 \"$f\" | cut -c1-1500; done";
+        auto found = parseRemote(runOn(host, list), perFolder);
+        std::erase_if(found, [&](const Found& f) { return std::ranges::find(cwds, f.cwd) == cwds.end(); });
+        return found;
+    }
+
     namespace {
         std::function<std::string(const std::string&, const std::string&)> runner; // tests: a local shell instead of ssh
         fs::path cacheDir;

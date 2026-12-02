@@ -1,0 +1,8 @@
+# the thread list is a tree: this computer, then each machine with its projects and threads. a machine that cannot be reached says so in one row
+DEV="link:box-a=failed:Connection refused"
+MACHINES='"box-a","box-b"'
+PROJECTS='[{"host":"","cwd":"/tmp"},{"host":"box-a","cwd":"/srv/api"},{"host":"box-b","cwd":"/srv/web"}]'
+THREADS='{"cwd":"/tmp","agent":"claude-code","host":"","title":"A local thread","session":"l1","updated":9},{"cwd":"/srv/api","agent":"claude-code","host":"box-a","title":"Fix the login bug","session":"r1","updated":8},{"cwd":"/srv/web","agent":"claude-code","host":"box-b","title":"Hidden until opened","session":"r2","updated":7}'
+EXPANDED='"init","m:","p:\n/tmp","m:box-a","p:box-a\n/srv/api"'
+EXPECT='ssh.state  box-a failed reason=Connection refused'
+FRAMES=40

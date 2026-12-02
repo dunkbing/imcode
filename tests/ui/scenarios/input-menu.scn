@@ -1,0 +1,4 @@
+# right-click in the composer opens Cut / Copy / Paste / Select all
+DEV="new"
+INPUT="24 click 700 380;25 type hello world;60 rclick 700 380"
+FRAMES=100

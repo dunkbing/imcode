@@ -1,10 +1,14 @@
+#include "tip.hpp"
 #include "app.hpp"
 
 #include "imshell/button.hpp"
 #include "imshell/components.hpp"
 #include "imshell/embedded.hpp"
+#include "imshell/file_dialog.hpp"
+#include "home.hpp"
 #include "imshell/image.hpp"
 #include "imshell/resizable.hpp"
+#include "imshell/toggle_button.hpp"
 #include "colors.hpp"
 #include "imshell/updater.hpp"
 #include "trace.hpp"
@@ -12,8 +16,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <set>
+#include "platform.hpp"
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -122,7 +129,7 @@ void App::agentRows(bool narrow) {
         } else {
             if (on) {
                 alignRight(narrow ? 90 + 28 : 90 + 80);
-                ImGui::TextColored(colors.green, narrow ? ICON_FA_CHECK : ICON_FA_CHECK " Ready");
+                ImGui::TextColored(colors.green, "%s", (narrow ? std::string(icon::check()) : icon::label(icon::check(), " Ready")).c_str());
             }
             alignRight(90);
             if (imshell::Button(on ? "Turn off" : "Turn on", imshell::ButtonVariant::Secondary,
@@ -172,6 +179,7 @@ bool App::machineDialog(bool inSettings) {
     }
     // a machine is saved only once ssh reached it; an answer for a dialog closed meanwhile is dropped
     machineOp.check([&](MachineTry r) {
+        setHostLink(r.host, r.ok ? "connected" : "failed", r.ok ? "" : r.error.message);
         if (r.host != machineTrying) {
             return;
         }
@@ -206,6 +214,7 @@ bool App::machineDialog(bool inSettings) {
     ImGui::PopStyleVar(3);
     ImGui::PopStyleColor(2);
     if (adding) {
+        const bool sheetOpen = keySheet || keysSheet; // their own escape and clicks must not close this dialog
         const bool done = std::exchange(machineDone, false) || (machineScanning && !hostImport.op.isRunning());
         if (done) {
             machineScanning = false;
@@ -229,7 +238,12 @@ bool App::machineDialog(bool inSettings) {
                 machineError = host + " is already there";
             } else {
                 machineError.clear();
+                if (TARGET_OS_IPHONE) {
+                    Ssh::setHostKey(host, machineKey);
+                    Ssh::rememberPassphrases(machineRemember);
+                }
                 machineTrying = host;
+                setHostLink(host, "connecting");
                 machineOp.start([host, secret = machineSecret] {
                     MachineTry out{.host = host};
                     out.ok = Ssh::session(host, secret, out.error) != nullptr;
@@ -241,27 +255,34 @@ bool App::machineDialog(bool inSettings) {
         ImGui::TextUnformatted("Add a machine");
         ImGui::PopFont();
         ImGui::SameLine();
-        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - ImGui::CalcTextSize("Esc").x);
-        ImGui::TextColored(colors.overlay1, "Esc");
+        const float closeSize = ImGui::GetFrameHeight();
+        ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - closeSize);
+        const bool closeX = imshell::IconButton(icon::xmark(), imshell::ButtonVariant::Secondary, ImVec2(closeSize, closeSize));
         ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
         ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
-        ImGui::TextWrapped("A VPS, a Mac mini, a box at home: ImCode reaches it over ssh, and agents there keep running while your laptop sleeps.");
+        ImGui::TextWrapped(TARGET_OS_IPHONE ? "A server, a Mac mini, a box at home. ImCode reaches it over ssh."
+                                            : "A VPS, a Mac mini, a box at home: ImCode reaches it over ssh, and agents there keep running while your laptop sleeps.");
         ImGui::PopStyleColor();
         ImGui::Dummy(ImVec2(0, Theme::Spacing::M));
         const float addWidth = 64;
+        // every region keeps its size whatever happens (the config list scrolls, the password row and
+        // the status slot are always laid out), so the dialog never grows or moves
+        const bool listed = !TARGET_OS_IPHONE; // phones have no ssh config
+        if (listed) {
+            ImGui::TextColored(colors.overlay1, "From your ssh config");
+            ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
+            const float rowStep = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y;
+            ImGui::BeginChild("##configured", ImVec2(0, rowStep * 3), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+        }
         bool header = false;
         for (const SSHHostEntry& entry : configured) {
-            if (known(entry.alias)) {
+            if (!listed || known(entry.alias)) {
                 continue;
             }
-            if (!header) {
-                ImGui::TextColored(colors.overlay1, "From your ssh config");
-                ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
-                header = true;
-            }
+            header = true;
             ImGui::PushID(entry.alias.c_str());
             ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(colors.overlay1, ICON_FA_SERVER);
+            ImGui::TextColored(colors.overlay1, "%s", icon::server());
             ImGui::SameLine(0, 12);
             ImGui::TextUnformatted(entry.alias.c_str());
             if (!entry.hostname.empty()) {
@@ -278,10 +299,14 @@ bool App::machineDialog(bool inSettings) {
             ImGui::EndDisabled();
             ImGui::PopID();
         }
-        if (header) {
-            ImGui::Dummy(ImVec2(0, Theme::Spacing::M));
+        if (listed) {
+            if (!header) {
+                ImGui::TextColored(colors.overlay0, "Nothing else in your ssh config.");
+            }
+            ImGui::EndChild();
         }
-        ImGui::TextColored(colors.overlay1, header ? "Or type how ssh reaches it" : "Type how ssh reaches it");
+        ImGui::Dummy(ImVec2(0, Theme::Spacing::M));
+        ImGui::TextColored(colors.overlay1, listed ? "Or type how ssh reaches it" : "Type how ssh reaches it");
         ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
         if (std::exchange(machineFocus, false)) {
             ImGui::SetKeyboardFocusHere();
@@ -293,30 +318,74 @@ bool App::machineDialog(bool inSettings) {
         ImGui::BeginDisabled(busy);
         enter |= imshell::Button("Add##typed", imshell::ButtonVariant::Primary, ImVec2(addWidth, 0));
         ImGui::EndDisabled();
+        ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
         if (machineAskSecret) {
-            ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
             ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - addWidth - 8);
             if (std::exchange(machineFocus, false)) {
                 ImGui::SetKeyboardFocusHere();
             }
             enter |= ui::TextField("Password or key passphrase", machineSecret,
                                    {.password = true, .flags = ImGuiInputTextFlags_EnterReturnsTrue});
+        } else {
+            ImGui::Dummy(ImVec2(0, ImGui::GetFrameHeight())); // the row is reserved
+        }
+        if (TARGET_OS_IPHONE) { // phones have no ~/.ssh: keys come from the files app or the clipboard
+            if (std::exchange(machineKeysStale, false)) {
+                machineKeys = Ssh::keyNames();
+                machinePublic.clear();
+                for (const std::string& key : machineKeys) {
+                    if (std::string pub = Ssh::publicKey(key); !pub.empty()) {
+                        machinePublic[key] = std::move(pub);
+                    }
+                }
+                if (std::ranges::find(machineKeys, machineKey) == machineKeys.end()) {
+                    machineKey.clear();
+                }
+            }
+            // one row that opens the keys sheet
+            ImGui::Dummy(ImVec2(0, Theme::Spacing::M));
+            const float rowHeight = ImGui::GetFrameHeight() + 8;
+            const ImVec2 rowAt = ImGui::GetCursorScreenPos();
+            const float rowWidth = ImGui::GetContentRegionAvail().x;
+            if (ImGui::Selectable("##keysRow", false, ImGuiSelectableFlags_NoAutoClosePopups, ImVec2(rowWidth, rowHeight))) {
+                keysSheet = true;
+                ImGui::OpenPopup("##keysSheet");
+            }
+            const std::string summary = (machineKeys.empty() ? std::string("None yet")
+                                         : !machineKey.empty() ? machineKey
+                                                               : std::to_string(machineKeys.size()) + (machineKeys.size() == 1 ? " key" : " keys")) +
+                                        "  >";
+            ImDrawList* draw = ImGui::GetWindowDrawList();
+            const float textY = rowAt.y + (rowHeight - ImGui::GetTextLineHeight()) / 2;
+            draw->AddText(ImVec2(rowAt.x + 4, textY), ImGui::ColorConvertFloat4ToU32(colors.text), icon::label(icon::key(), "   Keys").c_str());
+            draw->AddText(ImVec2(rowAt.x + rowWidth - ImGui::CalcTextSize(summary.c_str()).x - 4, textY),
+                          ImGui::ColorConvertFloat4ToU32(colors.overlay1), summary.c_str());
+            keysSheetDraw();
+        }
+        if (std::exchange(machineRetry, false)) {
+            enter = true;
         }
         if (enter) {
             add(machineInput, Ssh::destination(machineInput));
         }
+        // the status slot: two lines, always laid out; a longer message is cut and shown whole on hover
+        ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
+        ImGui::BeginChild("##status", ImVec2(0, ImGui::GetTextLineHeightWithSpacing() * 2), ImGuiChildFlags_None,
+                          ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         if (busy) {
-            ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
             ui::Progress(-1, (connecting ? "Connecting to " + machineTrying : "Looking for earlier sessions on " + hostImport.host).c_str());
         } else if (!machineError.empty()) {
-            ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
             ImGui::PushStyleColor(ImGuiCol_Text, machineAskSecret ? colors.yellow : colors.red);
             ImGui::TextWrapped("%s", machineError.c_str());
             ImGui::PopStyleColor();
+            if (ImGui::IsWindowHovered()) {
+                ImGui::SetTooltip("%s", machineError.c_str());
+            }
         }
-        if (done || ImGui::IsKeyPressed(ImGuiKey_Escape) ||
+        ImGui::EndChild();
+        if (done || (closeX && !sheetOpen) || (!sheetOpen && (ImGui::IsKeyPressed(ImGuiKey_Escape) ||
             (ImGui::IsMouseClicked(0) && !ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows |
-                                                                 ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))) {
+                                                                 ImGuiHoveredFlags_AllowWhenBlockedByActiveItem))))) {
             if (!done) {
                 machineTrying.clear(); // abandoned: a late answer is dropped
                 machineScanning = false;
@@ -326,6 +395,237 @@ bool App::machineDialog(bool inSettings) {
         ImGui::EndPopup();
     }
     return adding;
+}
+
+// the keys of this phone: import, paste or generate one, pick the one for this machine
+// the keys of this phone: import, paste or generate one, pick the one for this machine
+void App::keysSheetDraw() {
+    const Colors colors = themeColors();
+    const bool nested = keySheet; // the generate sheet's own escape must not close this one too
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(520.0f, vp->WorkSize.x - 16), 0));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, colors.mantle);
+    ImGui::PushStyleColor(ImGuiCol_Border, colors.overlay0);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, Round::Dialog);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16, 14));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1);
+    const bool open = ImGui::BeginPopupModal("##keysSheet", nullptr,
+                                             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::PopStyleVar(3);
+    ImGui::PopStyleColor(2);
+    if (!open) {
+        keysSheet = false;
+        return;
+    }
+    const float x0 = ImGui::GetCursorPosX();
+    const float width = ImGui::GetContentRegionAvail().x;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Keys");
+    ImGui::SameLine(x0 + width - 64);
+    const bool done = imshell::Button("Done", imshell::ButtonVariant::Primary, ImVec2(64, 0));
+    ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
+    if (machineKeys.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
+        ImGui::TextWrapped("No keys yet. Add one to sign in without a password.");
+        ImGui::PopStyleColor();
+    }
+    for (const std::string& key : machineKeys) {
+        ImGui::PushID(key.c_str());
+        const bool chosen = machineKey == key;
+        const bool hasPublic = machinePublic.contains(key);
+        const float h = ImGui::GetFrameHeight();
+        const float buttons = h + 8 + (hasPublic ? h + 8 : 0);
+        // a checkbox and the name, both one tap target: the ticked key is the only one used for this machine, none ticked tries them all
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        if (ImGui::InvisibleButton("##pick", ImVec2(ImGui::GetContentRegionAvail().x - buttons, h))) {
+            machineKey = chosen ? "" : key;
+        }
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const float box = 22;
+        const ImVec2 min(at.x + 2, at.y + (h - box) * 0.5f);
+        draw->AddRectFilled(min, ImVec2(min.x + box, min.y + box), ImGui::GetColorU32(chosen ? colors.blue : colors.surface0), 6);
+        if (!chosen) {
+            draw->AddRect(min, ImVec2(min.x + box, min.y + box), ImGui::GetColorU32(colors.overlay0), 6);
+        } else {
+            const ImVec2 mark = ImGui::CalcTextSize(icon::check());
+            draw->AddText(ImVec2(min.x + (box - mark.x) * 0.5f, min.y + (box - mark.y) * 0.5f),
+                          ImGui::GetColorU32(imshell::CurrentTheme().background), icon::check());
+        }
+        const std::string label = std::string(icon::label(icon::key(), "  ").c_str()) + key;
+        draw->AddText(ImVec2(min.x + box + 12, at.y + (h - ImGui::GetTextLineHeight()) * 0.5f), ImGui::GetColorU32(colors.text), label.c_str());
+        if (hasPublic) {
+            ImGui::SameLine(0, 8);
+            if (imshell::IconButton(icon::copy(), imshell::ButtonVariant::Secondary, ImVec2(h, h))) {
+                ImGui::SetClipboardText(machinePublic[key].c_str());
+                machineNotice = "Public key copied. Add it to ~/.ssh/authorized_keys on the machine.";
+            }
+        }
+        ImGui::SameLine(0, 8);
+        if (imshell::IconButton(icon::trash(), imshell::ButtonVariant::Secondary, ImVec2(h, h))) {
+            Ssh::removeKey(key);
+            machineKeysStale = true;
+        }
+        ImGui::PopID();
+    }
+    ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
+    const ImVec2 third((ImGui::GetContentRegionAvail().x - 16) / 3, 0);
+    if (imshell::Button("Import", imshell::ButtonVariant::Secondary, third)) {
+        std::error_code ec;
+        const std::string tmp = std::string(homeEnv() ? homeEnv() : "") + "/tmp";
+        std::filesystem::create_directories(tmp, ec);
+        // the picker copies the file here; its text goes to the keychain and the copy is deleted
+        imshell::OpenFileDialog({}, [this](const std::string& path) {
+            std::ifstream in(path, std::ios::binary);
+            std::string pem(std::istreambuf_iterator<char>(in), {});
+            std::error_code rm;
+            std::filesystem::remove(path, rm);
+            machineKeep(std::filesystem::path(path).filename().string(), pem);
+        }, tmp);
+    }
+    ImGui::SameLine(0, 8);
+    if (imshell::Button("Paste", imshell::ButtonVariant::Secondary, third)) {
+        std::string name = "pasted key";
+        for (int n = 2; std::ranges::find(machineKeys, name) != machineKeys.end(); ++n) {
+            name = "pasted key " + std::to_string(n);
+        }
+        const char* clip = ImGui::GetClipboardText();
+        machineKeep(name, clip ? clip : "");
+    }
+    ImGui::SameLine(0, 8);
+    if (imshell::Button("Generate", imshell::ButtonVariant::Secondary, third)) {
+        for (int n = 1;; ++n) {
+            keyLabel = std::format("ED25519-{:02}", n);
+            if (std::ranges::find(machineKeys, keyLabel) == machineKeys.end()) {
+                break;
+            }
+        }
+        keyPass.clear();
+        keyShow = false;
+        keyError.clear();
+        keySheet = true;
+        ImGui::OpenPopup("##keySheet");
+    }
+    ImGui::Checkbox("Remember passphrases", &machineRemember);
+    // a notice slot that is always there: a message must not grow and re-centre the sheet
+    ImGui::BeginChild("##notice", ImVec2(0, ImGui::GetTextLineHeightWithSpacing() * 3), ImGuiChildFlags_None,
+                      ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    if (!machineNotice.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
+        ImGui::TextWrapped("%s", machineNotice.c_str());
+        ImGui::PopStyleColor();
+    }
+    ImGui::EndChild();
+    keySheetDraw();
+    if (done || (!nested && ImGui::IsKeyPressed(ImGuiKey_Escape))) {
+        keysSheet = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+// the sheet that makes a key: a label, the type and an optional passphrase; Save makes it
+void App::keySheetDraw() {
+    const Colors colors = themeColors();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(520.0f, vp->WorkSize.x - 16), 0));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, colors.mantle);
+    ImGui::PushStyleColor(ImGuiCol_Border, colors.overlay0);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, Round::Dialog);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16, 14));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1);
+    const bool open = ImGui::BeginPopupModal("##keySheet", nullptr,
+                                             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::PopStyleVar(3);
+    ImGui::PopStyleColor(2);
+    if (!open) {
+        keySheet = false;
+        return;
+    }
+    const float x0 = ImGui::GetCursorPosX();
+    const float width = ImGui::GetContentRegionAvail().x;
+    bool save = false, cancel = false;
+    cancel = imshell::Button("Cancel", imshell::ButtonVariant::Ghost);
+    ImGui::SameLine(x0 + (width - ImGui::CalcTextSize("Generate Key").x) / 2);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Generate Key");
+    ImGui::SameLine(x0 + width - 64);
+    save = imshell::Button("Save", imshell::ButtonVariant::Primary, ImVec2(64, 0));
+    ImGui::Dummy(ImVec2(0, Theme::Spacing::M));
+
+    ui::BeginCard("##keyFields");
+    ui::TextField("Label", keyLabel, {.error = keyError.empty() ? nullptr : keyError.c_str()});
+    if (keyError.empty()) {
+        ImGui::Dummy(ImVec2(0, ImGui::GetTextLineHeight())); // the error's line is reserved
+    }
+    ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
+    ImGui::TextColored(colors.overlay1, "Type");
+    ImGui::TextUnformatted("ED25519");
+    ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
+    ui::TextField("Passphrase", keyPass,
+                  {.placeholder = "Optional",
+                   .hint = "Locks the key (bcrypt, 16 rounds, AES-256). Leave it empty for none.",
+                   .password = !keyShow});
+    ImGui::Checkbox("Show", &keyShow);
+    ui::EndCard();
+
+    ImGui::Dummy(ImVec2(0, Theme::Spacing::M));
+    ui::BeginCard("##keySave");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Save passphrase");
+    ImGui::SameLine(ImGui::GetContentRegionMax().x - 48);
+    imshell::ToggleButton("##savePass", &machineRemember);
+    ImGui::PushStyleColor(ImGuiCol_Text, colors.overlay1);
+    ImGui::TextWrapped("Keeps the passphrase in the Keychain, so signing in does not ask for it. "
+                       "Off: you type it each time.");
+    ImGui::PopStyleColor();
+    ui::EndCard();
+
+    if (save) {
+        std::string error;
+        std::string pub;
+        if (keyLabel.empty()) {
+            keyError = "Give the key a label.";
+        } else if (std::ranges::find(machineKeys, keyLabel) != machineKeys.end()) {
+            keyError = "A key with that label already exists.";
+        } else if (pub = Ssh::generateKey(keyLabel, error, keyPass, machineRemember); pub.empty()) {
+            keyError = error;
+        } else {
+            ImGui::SetClipboardText(pub.c_str());
+            machineError.clear();
+            machineNotice = "New key made. Its public key is copied: add it to ~/.ssh/authorized_keys on the machine, then tap Add.";
+            machineKeysStale = true;
+            cancel = true;
+        }
+    }
+    if (cancel || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        keySheet = false;
+        keyPass.clear();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+// keeps a picked or pasted private key; a host already typed is tried again with it
+void App::machineKeep(const std::string& name, std::string pem) {
+    std::string error;
+    machineError.clear();
+    if (pem.size() > 64 * 1024) {
+        machineError = "That is too big to be a key.";
+        return;
+    }
+    if (!pem.empty() && pem.back() != '\n') {
+        pem += '\n'; // the parser wants the final line break
+    }
+    if (Ssh::importKey(name, pem, error)) {
+        machineKeysStale = true;
+        machineRetry = machineInput[0] != '\0';
+    } else {
+        machineError = error;
+    }
 }
 
 // the settings, over the app, one page at a time: closed by its x, escape, or a click outside
@@ -358,7 +658,7 @@ void App::settingsDraw() {
     ImGui::PopFont();
     ImGui::SameLine();
     ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - button);
-    bool close = imshell::IconButton(ICON_FA_XMARK, imshell::ButtonVariant::Secondary, ImVec2(button, button));
+    bool close = imshell::IconButton(icon::xmark(), imshell::ButtonVariant::Secondary, ImVec2(button, button));
     ImGui::Dummy(ImVec2(0, Theme::Spacing::M));
 
     // the pages: a list at the left, a row of them when the window is narrow
@@ -366,20 +666,35 @@ void App::settingsDraw() {
         const char* icon;
         const char* name;
     };
-    static constexpr Page pages[] = {{ICON_FA_PALETTE, "Appearance"}, {ICON_FA_ROBOT, "Agents"}, {ICON_FA_SERVER, "Machines"},
-                                     {ICON_FA_BELL, "Alerts"},        {ICON_FA_CIRCLE_INFO, "About"}};
+    static const Page pages[] = {{icon::palette(), "Appearance"}, {icon::robot(), "Agents"}, {icon::server(), "Machines"},
+                                     {icon::bell(), "Alerts"},        {icon::circle_info(), "About"}};
     if (narrow) {
+        // five equal cells, each icon centred; a plain button, since a selectable would close the dialog
+        const float cell = ImGui::GetContentRegionAvail().x / 5, height = button + 8;
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        ImDrawList* draw = ImGui::GetWindowDrawList();
         for (int i = 0; i < 5; ++i) {
-            if (i > 0) {
-                ImGui::SameLine();
-            }
-            if (ImGui::Selectable((std::string(pages[i].icon) + "##page" + std::to_string(i)).c_str(), settingsTab == i, 0, ImVec2(34, 0))) {
+            ImGui::SetCursorScreenPos(ImVec2(origin.x + i * cell, origin.y));
+            ImGui::PushID(i);
+            if (ImGui::InvisibleButton("##tab", ImVec2(cell, height))) {
                 settingsTab = i;
             }
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("%s", pages[i].name);
+            const bool on = settingsTab == i, hot = ImGui::IsItemHovered();
+            const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+            if (on || hot) {
+                draw->AddRectFilled(ImVec2(min.x + 3, min.y), ImVec2(max.x - 3, max.y),
+                                    ImGui::GetColorU32(on ? colors.surface1 : colors.surface0), Round::Row);
             }
+            const ImVec2 size = ImGui::CalcTextSize(pages[i].icon);
+            draw->AddText(ImVec2(min.x + (cell - size.x) * 0.5f, min.y + (height - size.y) * 0.5f),
+                          ImGui::GetColorU32(on ? colors.text : colors.overlay1), pages[i].icon);
+            if (hot) {
+                tip("%s", pages[i].name);
+            }
+            ImGui::PopID();
         }
+        ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + height + Theme::Spacing::S));
+        ImGui::Dummy(ImVec2(0, 0));
     }
     // the list at the left and the page beside it, with a divider between that does not move
     const auto navRows = [&] {
@@ -408,19 +723,54 @@ void App::settingsDraw() {
     switch (settingsTab) {
     case 0: { // the look: one of imshell's themes
         heading("APPEARANCE", nullptr);
-        ImGui::AlignTextToFramePadding(); // level with the list beside it
-        ImGui::TextColored(colors.subtext0, "Theme");
-        ImGui::SameLine(110);
-        ImGui::SetNextItemWidth(220);
-        if (ImGui::BeginCombo("##theme", imshell::CurrentTheme().name)) {
-            for (const auto& theme : imshell::Themes()) {
-                if (ImGui::Selectable(theme.name, theme.id == data.theme)) {
-                    applyTheme(theme.id);
-                    save();
-                }
+        // a grid of cards, each a small mock window drawn in that theme's own colours
+        const auto& themes = imshell::Themes();
+        constexpr float gap = 10, previewHeight = 64;
+        const float width = ImGui::GetContentRegionAvail().x;
+        const int columns = std::max(2, static_cast<int>((width + gap) / (140 + gap)));
+        const float card = (width - gap * (columns - 1)) / columns;
+        const float cell = previewHeight + ImGui::GetTextLineHeight() + 10;
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const auto ink = [](const ImVec4& c) { return ImGui::GetColorU32(c); };
+        int index = 0;
+        for (const auto& theme : themes) {
+            const ImVec2 at(origin.x + (index % columns) * (card + gap), origin.y + (index / columns) * (cell + gap));
+            ImGui::SetCursorScreenPos(at);
+            ImGui::PushID(theme.id);
+            const bool pick = ImGui::InvisibleButton("##theme", ImVec2(card, cell));
+            const bool chosen = theme.id == data.theme, hot = ImGui::IsItemHovered();
+            ImGui::PopID();
+            const ImVec2 to(at.x + card, at.y + previewHeight);
+            draw->AddRectFilled(at, to, ink(theme.background), 8);
+            // the side panel, then a title, two quiet lines, a button and the code colours
+            draw->AddRectFilled(at, ImVec2(at.x + card * 0.24f, to.y), ink(theme.sidebar), 8, ImDrawFlags_RoundCornersLeft);
+            const float x = at.x + card * 0.24f + 10, room = card * 0.76f - 20;
+            draw->AddRectFilled(ImVec2(x, at.y + 10), ImVec2(x + room * 0.5f, at.y + 15), ink(theme.foreground), 2);
+            draw->AddRectFilled(ImVec2(x, at.y + 22), ImVec2(x + room * 0.85f, at.y + 26), ink(theme.mutedForeground), 2);
+            draw->AddRectFilled(ImVec2(x, at.y + 31), ImVec2(x + room * 0.6f, at.y + 35), ink(theme.mutedForeground), 2);
+            draw->AddRectFilled(ImVec2(x + room * 0.58f, to.y - 18), ImVec2(x + room, to.y - 8), ink(theme.primary), 5);
+            const ImVec4 dots[] = {theme.syntax.keyword, theme.syntax.string, theme.syntax.function};
+            for (int d = 0; d < 3; ++d) {
+                draw->AddCircleFilled(ImVec2(x + 4 + d * 11, to.y - 13), 3.5f, ink(dots[d]));
             }
-            ImGui::EndCombo();
+            // the pick: a ring in this window's accent; hovered: a quiet outline
+            draw->AddRect(at, to, ink(chosen ? colors.blue : hot ? colors.overlay1 : theme.border), 8, 0, chosen ? 2.5f : 1);
+            const float line = ImGui::GetTextLineHeight();
+            draw->AddText(ImVec2(at.x + 2, to.y + 6), ink(chosen ? colors.text : colors.subtext0), theme.name);
+            if (chosen) {
+                draw->AddText(ImVec2(at.x + card - ImGui::CalcTextSize(icon::check()).x - 2, to.y + 6 + (line - ImGui::GetFontSize()) * 0.5f),
+                              ink(colors.blue), icon::check());
+            }
+            if (pick) {
+                applyTheme(theme.id);
+                save();
+            }
+            ++index;
         }
+        const int rows = (index + columns - 1) / columns;
+        ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + rows * (cell + gap)));
+        ImGui::Dummy(ImVec2(0, 0));
         break;
     }
     case 1:
@@ -442,17 +792,17 @@ void App::settingsDraw() {
                                                         ImGui::GetColorU32(live ? colors.green : colors.surface2));
             bool forget = false;
             if (removable) {
-                const float small = ImGui::GetFrameHeightWithSpacing() - ImGui::GetStyle().ItemSpacing.y - 4;
-                ImGui::SetCursorScreenPos(ImVec2(right - 24, at.y + rowH / 2 - 4 - small / 2));
+                const float compact = ImGui::GetFrameHeightWithSpacing() - ImGui::GetStyle().ItemSpacing.y - 4;
+                ImGui::SetCursorScreenPos(ImVec2(right - 24, at.y + rowH / 2 - 4 - compact / 2));
                 ImGui::PushID(name.c_str());
                 ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
                 ImGui::PushStyleColor(ImGuiCol_Text, colors.overlay1);
                 ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
-                forget = ImGui::SmallButton(ICON_FA_TRASH);
+                forget = ImGui::SmallButton(icon::trash());
                 ImGui::PopStyleColor(2);
                 ImGui::PopStyleVar();
                 if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip("Forget this machine");
+                    tip("Forget this machine");
                 }
                 ImGui::PopID();
             }
@@ -499,6 +849,22 @@ void App::settingsDraw() {
         if (changed) {
             save();
         }
+#if !TARGET_OS_IPHONE && !defined(__ANDROID__)
+        heading("BACKGROUND", "When the window is closed");
+        if (ImGui::Checkbox("Keep working in the background, so closing the window leaves threads running", &data.keepWorking)) {
+            save();
+        }
+        if (data.keepWorking != static_cast<bool>(client)) {
+            ImGui::TextColored(colors.overlay1, "Takes effect the next time ImCode opens.");
+        }
+        if (client && ImGui::Button("Close Background")) {
+            closeBackground();
+        }
+        if (ImGui::Checkbox("Keep ImCode running in the tray, so threads keep working", &data.keepRunning)) {
+            save();
+            applyTray();
+        }
+#endif
         break;
     }
     default: // which build this is: what to quote when something is off
@@ -522,10 +888,10 @@ void App::settingsDraw() {
             const ImVec2 from = ImGui::GetCursorScreenPos();
             ImGui::TextColored(colors.subtext0, "ImCode " IMCODE_VERSION "  " IMCODE_COMMIT);
             ImGui::SameLine(0, Theme::Spacing::S);
-            ImGui::TextColored(colors.overlay0, ICON_FA_COPY);
+            ImGui::TextColored(colors.overlay0, "%s", icon::copy());
             if (ImGui::IsMouseHoveringRect(from, ImGui::GetItemRectMax())) { // the line and its icon are one target
                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                ImGui::SetTooltip("Copy the version and commit");
+                tip("Copy the version and commit");
                 if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                     ImGui::SetClipboardText("ImCode " IMCODE_VERSION " " IMCODE_COMMIT);
                     ui::Toast("Copied", ui::Tone::Success, 2);
@@ -545,7 +911,7 @@ void App::settingsDraw() {
             }
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Copies the end of this run's trace log (at most the last 1 MB) with its machine and build header. It holds what you did by name (switching threads, sending, panels), timings, errors, memory use and counts: never message text, file contents, tokens or paths beyond file names");
+            tip("Copies the end of this run's trace log (at most the last 1 MB) with its machine and build header. It holds what you did by name (switching threads, sending, panels), timings, errors, memory use and counts: never message text, file contents, tokens or paths beyond file names");
         }
         ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
         if (imshell::Button("Clear Remote Cache", imshell::ButtonVariant::Secondary)) {
@@ -553,7 +919,7 @@ void App::settingsDraw() {
             ui::Toast("Remote conversation cache cleared", ui::Tone::Success, 2);
         }
         if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Threads on another machine open from a copy of the end of their transcript kept in this app's data folder (remote-cache, at most 50 MB, oldest dropped first). It is the same text as the file on that machine, so it holds your messages and the agent's replies: clear it here, or delete the folder");
+            tip("Threads on another machine open from a copy of the end of their transcript kept in this app's data folder (remote-cache, at most 50 MB, oldest dropped first). It is the same text as the file on that machine, so it holds your messages and the agent's replies: clear it here, or delete the folder");
         }
 #ifdef IMCODE_UPDATER
         ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
@@ -606,36 +972,59 @@ void App::onboarding() {
     ImGui::PushFont(nullptr, 24.0f);
     ImGui::TextUnformatted("Welcome to ImCode");
     ImGui::PopFont();
-    ImGui::TextColored(colors.subtext0, "Setting up %s.", hostName.c_str());
+    // the phone runs no agent and keeps no project: it reaches the agents of other machines over ssh
+    constexpr bool remoteOnly = TARGET_OS_IPHONE;
+    if (remoteOnly) {
+        wrapped(colors.subtext0, "Your agents run on your own computers. ImCode reaches them over ssh.");
+    } else {
+        ImGui::TextColored(colors.subtext0, "Setting up %s.", hostName.c_str());
+    }
     ImGui::Dummy(ImVec2(0, Theme::Spacing::XL));
-
-    beginSection("Agents", narrow);
-    agentRows(narrow);
-    endSection();
 
     // folders and conversations the agents' own clis left here
     std::set<std::string> folders;
-    for (const auto& found : scan.history) {
-        folders.insert(found.cwd);
-    }
-    beginSection("Projects", narrow);
-    if (folders.empty()) {
-        ImGui::TextColored(colors.subtext0, "%s",
-                           scanned ? "No earlier agent sessions found on this machine."
-                                   : "Looking for earlier sessions");
+    if (remoteOnly) {
+        beginSection("Machines", narrow);
+        if (data.machines.empty()) {
+            wrapped(colors.subtext0, "None yet. Add the computer your agents run on.");
+        }
+        for (const auto& host : data.machines) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(colors.overlay1, "%s", icon::server());
+            ImGui::SameLine(0, 12);
+            ImGui::TextUnformatted(host.c_str());
+        }
+        if (imshell::Button("Add a machine", imshell::ButtonVariant::Secondary)) {
+            machineAdding = machineFocus = true;
+        }
+        endSection();
     } else {
-        ImGui::Checkbox((std::format("Import {} projects", folders.size()) +
-                         (narrow ? "" : " and their threads"))
-                            .c_str(),
-                        &importHistory);
-        wrapped(colors.subtext0, narrow ? "And their threads, from your Claude Code and Codex history"
-                                        : "From your Claude Code and Codex history");
-    }
-    endSection();
+        beginSection("Agents", narrow);
+        agentRows(narrow);
+        endSection();
 
-    beginSection("Phone", narrow);
-    wrapped(colors.subtext0, ICON_FA_MOBILE_SCREEN "  Use imcode on your phone: not yet");
-    endSection();
+        for (const auto& found : scan.history) {
+            folders.insert(found.cwd);
+        }
+        beginSection("Projects", narrow);
+        if (folders.empty()) {
+            ImGui::TextColored(colors.subtext0, "%s",
+                               scanned ? "No earlier agent sessions found on this machine."
+                                       : "Looking for earlier sessions");
+        } else {
+            ImGui::Checkbox((std::format("Import {} projects", folders.size()) +
+                             (narrow ? "" : " and their threads"))
+                                .c_str(),
+                            &importHistory);
+            wrapped(colors.subtext0, narrow ? "And their threads, from your Claude Code and Codex history"
+                                            : "From your Claude Code and Codex history");
+        }
+        endSection();
+
+        beginSection("Phone", narrow);
+        wrapped(colors.subtext0, icon::label(icon::mobile_screen(), "  Use imcode on your phone: not yet").c_str());
+        endSection();
+    }
     ImGui::Separator();
     ImGui::Dummy(ImVec2(0, Theme::Spacing::L));
 
@@ -644,7 +1033,7 @@ void App::onboarding() {
         import ? std::format("Import {} projects and start", folders.size()) : "Start";
     const float buttonWidth = ImGui::CalcTextSize(label.c_str()).x + 2 * Theme::Spacing::XL;
     ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - buttonWidth);
-    ImGui::BeginDisabled(!scanned || !installing.empty());
+    ImGui::BeginDisabled(remoteOnly ? data.machines.empty() : (!scanned || !installing.empty()));
     if (imshell::Button(label.c_str(), imshell::ButtonVariant::Primary, ImVec2(buttonWidth, 0))) {
         for (const auto& found : import ? scan.history : std::vector<History::Found>{}) {
             const bool have = std::ranges::any_of(data.threads, [&](const auto& t) {
@@ -658,13 +1047,13 @@ void App::onboarding() {
             thread->title = found.title;
             thread->sessionId = found.sessionId;
             thread->updatedAt = found.updatedAt;
-            data.threads.push_back(std::move(thread));
+            addThread(std::move(thread));
         }
         data.onboarded = true;
         save();
         project = data.projects.empty() ? -1 : 0;
-        if (project >= 0 && !data.agents.empty()) {
-            newThread(project, data.agents.front());
+        if (project >= 0 && (remoteOnly || !data.agents.empty())) {
+            newThread(project, remoteOnly ? "" : data.agents.front()); // "": the first agent offered
         }
     }
     ImGui::EndDisabled();
@@ -744,7 +1133,7 @@ void App::importDialog() {
             thread->title = found.title;
             thread->sessionId = found.sessionId;
             thread->updatedAt = found.updatedAt;
-            data.threads.push_back(std::move(thread));
+            addThread(std::move(thread));
         }
         save();
         selectMachine(in.host); // the list shows that machine's threads
