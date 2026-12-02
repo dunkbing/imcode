@@ -90,6 +90,7 @@ namespace Store {
                 thread->title = row.value("title", "");
                 thread->sessionId = row.value("session", "");
                 thread->root = row.value("root", "");
+                thread->meta = row.value("meta", json());
                 thread->renamed = row.value("renamed", false);
                 thread->archived = row.value("archived", false);
                 thread->pinnedAt = row.value("pinned", 0LL);
@@ -149,6 +150,7 @@ namespace Store {
                                {"title", t->title},
                                {"session", t->sessionId},
                                {"root", t->root},
+                               {"meta", t->meta},
                                {"renamed", t->renamed},
                                {"archived", t->archived},
                                {"pinned", t->pinnedAt},

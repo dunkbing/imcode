@@ -250,7 +250,7 @@ bool Thread::ensureStarted() {
     trace::Span launch("agent.launch", std::format("{} {} history-shown={}", agentId, sessionId.empty() ? "new" : "resume", keepHistory_));
     // the host is connected by now: opening the channel is one round trip
     const auto [ok, err] =
-        host.empty() ? acp_->start(*argv, cwd, "", "", "", sessionId)
+        host.empty() ? acp_->start(*argv, cwd, mcp.url, mcp.name, mcp.token, sessionId)
                      : acp_->startOver(
                            [host = host, command](auto onStderr, std::string& failed)
                                -> std::unique_ptr<acp::Transport> {
@@ -478,21 +478,25 @@ void Thread::wake() {
     }
 }
 
-void Thread::send(const std::string& text, const std::vector<std::string>& files) {
+void Thread::send(const std::string& text, const std::vector<std::string>& files, const json& extra) {
     if (link_) {
-        if (!text.empty() || !files.empty()) {
-            link_->call(linkId_, "thread.send", {{"text", text}, {"files", files}});
+        if (!text.empty() || !files.empty() || !extra.is_null()) {
+            json params{{"text", text}, {"files", files}};
+            if (!extra.is_null()) {
+                params["blocks"] = extra;
+            }
+            link_->call(linkId_, "thread.send", std::move(params));
         }
         return;
     }
-    if ((text.empty() && files.empty()) || (watching_ && live_)) { // another client is writing it
+    if ((text.empty() && files.empty() && extra.is_null()) || (watching_ && live_)) { // another client is writing it
         return;
     }
     // quiet there: carry on here, in the same conversation. the transcript stays on screen and the
     // agent's replay of it is dropped
     leaveWatch();
     if (busy()) {
-        queue.push_back({text, files, static_cast<long long>(trace::nowMs())}); // a turn is running: this one goes after it
+        queue.push_back({text, files, static_cast<long long>(trace::nowMs()), extra}); // a turn is running: this one goes after it
         trace::event("queue.add", std::format("chars={} busy={} turn_active={} queued={}", text.size(), busy(), acp_ && acp_->isTurnActive(), queue.size()));
         ++revision_;
         return;
@@ -527,6 +531,7 @@ void Thread::send(const std::string& text, const std::vector<std::string>& files
         if (connectOp_.isRunning()) {
             heldPrompt_ = text; // sent from poll() once the host answers
             heldFiles_ = files;
+            heldExtra_ = extra;
         }
         return;
     }
@@ -542,6 +547,7 @@ void Thread::send(const std::string& text, const std::vector<std::string>& files
         if (!due.empty() || !uploaded_.snapped) {
             uploadText_ = text;
             uploadFiles_ = files;
+            uploadExtra_ = extra;
             uploadDropped_ = false;
             if (!due.empty()) {
                 add({.kind = Item::Kind::Info, .text = "Uploading " + std::to_string(due.size()) + " file(s) to " + host + "..."});
@@ -613,6 +619,9 @@ void Thread::send(const std::string& text, const std::vector<std::string>& files
             continue;
         }
         names.push_back(path.filename().string());
+    }
+    if (extra.is_array()) { // a client's own blocks, as it built them (dearsql: a table's ddl as a resource)
+        blocks.insert(blocks.end(), extra.begin(), extra.end());
     }
     if (replaying_) {
         heldUser_ = text;
@@ -706,7 +715,7 @@ void Thread::sendNow(size_t queued) {
                 queue.begin() + static_cast<std::ptrdiff_t>(queued) + 1);
     if (busy()) {
         const Queued& first = queue.front();
-        if (acp_ && acp_->supportsSteering() && !steering_ && first.files.empty() && acp_->isTurnActive()) {
+        if (acp_ && acp_->supportsSteering() && !steering_ && first.files.empty() && first.extra.is_null() && acp_->isTurnActive()) {
             // keeps what the interrupted cycle did: better than a stop and a new prompt
             steerPending_ = first;
             steering_ = true;
@@ -721,7 +730,7 @@ void Thread::sendNow(size_t queued) {
     } else { // left over from a stop: nothing to wait for
         const Queued waiting = queue.front();
         queue.erase(queue.begin());
-        send(waiting.text, waiting.files);
+        send(waiting.text, waiting.files, waiting.extra);
     }
 }
 
@@ -897,13 +906,14 @@ void Thread::poll() {
     uploadOp_.check([this](Uploaded got) {
         const std::string text = std::exchange(uploadText_, {});
         const auto files = std::exchange(uploadFiles_, {});
+        const json extra = std::exchange(uploadExtra_, nullptr);
         if (std::exchange(uploadDropped_, false)) {
             return;
         }
         auto kept = std::move(uploaded_.remote); // copied before the send began: they are not in `got`
         uploaded_ = std::move(got);
         uploaded_.remote.merge(kept);
-        send(text, files);
+        send(text, files, extra);
         uploaded_ = {};
     });
     tailOp_.check([this](History::Tail got) {
@@ -930,10 +940,11 @@ void Thread::poll() {
     connectOp_.check([this](std::string error) {
         const std::string text = std::exchange(heldPrompt_, {});
         const auto files = std::exchange(heldFiles_, {});
+        const json extra = std::exchange(heldExtra_, nullptr);
         if (!error.empty()) {
             add({.kind = Item::Kind::Error, .text = error});
         } else if (ensureStarted() && (!text.empty() || !files.empty())) {
-            send(text, files);
+            send(text, files, extra);
         }
     });
     if (!acp_) {
@@ -1256,7 +1267,7 @@ void Thread::poll() {
         const Queued waiting = queue.front();
         queue.erase(queue.begin());
         trace::event("queue.flush", std::format("reason=turn-ended waited_ms={:.0f} left={}", waiting.at ? trace::nowMs() - static_cast<double>(waiting.at) : 0.0, queue.size()));
-        send(waiting.text, waiting.files);
+        send(waiting.text, waiting.files, waiting.extra);
         AcpHost::wake(); // a frame now: the next turn does not wait for an input event
     }
     if (gone) {

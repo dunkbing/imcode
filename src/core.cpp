@@ -85,6 +85,8 @@ json Core::recordOf(const std::string& id, const Thread& t) const {
             {"title", t.title},
             {"cwd", t.cwd},
             {"root", t.root},
+            {"meta", t.meta},
+            {"mcp", !t.mcp.url.empty()}, // set or not: the url and token stay in the core
             {"agent", t.agentId},
             {"host", t.host},
             {"session", t.sessionId},
@@ -282,6 +284,11 @@ json Core::call(Client& client, const std::string& method, const json& params) {
         t->sessionId = params.value("session", "");
         t->updatedAt = params.value("updated", 0LL);
         t->wantWorktree = params.value("worktree", false);
+        t->meta = params.value("meta", json());
+        if (params.contains("mcp")) {
+            const auto& m = params["mcp"];
+            t->mcp = {m.value("url", ""), m.value("name", ""), m.value("token", "")};
+        }
         t->wanted = params.value("wanted", std::map<std::string, std::string>{});
         t->seedConfig();
         const Store::Project project{t->host, t->projectDir()};
@@ -377,7 +384,7 @@ json Core::call(Client& client, const std::string& method, const json& params) {
     if (method == "thread.open") {
         t.open();
     } else if (method == "thread.send") {
-        t.send(params.value("text", ""), params.value("files", std::vector<std::string>{}));
+        t.send(params.value("text", ""), params.value("files", std::vector<std::string>{}), params.value("blocks", json()));
     } else if (method == "thread.cancel") {
         t.cancel("window-call");
     } else if (method == "thread.wake") {
@@ -392,6 +399,11 @@ json Core::call(Client& client, const std::string& method, const json& params) {
         t.loadEarlier();
     } else if (method == "thread.sendNow") {
         t.sendNow(params.value("index", size_t(0)));
+    } else if (method == "thread.setMcp") { // the token is not saved: a client sends it again after a core restart
+        t.mcp = {params.value("url", ""), params.value("name", ""), params.value("token", "")};
+    } else if (method == "thread.setMeta") {
+        t.meta = params.value("meta", json());
+        changed_ = true;
     } else if (method == "thread.setWorktree") {
         t.wantWorktree = params.value("value", false);
     } else if (method == "thread.setOption") {

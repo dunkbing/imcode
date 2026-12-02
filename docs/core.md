@@ -148,6 +148,12 @@ One method table is the single source of truth: the client calls and the tests u
 Examples: `thread.create`, `thread.send`, `thread.interrupt`, `thread.setOption`, `permission.answer`, `thread.archive`, `thread.history {before}`, `files.read`, `files.list`, `git.status`.
 Errors carry a stable `kind` and a hint, so a client can react without parsing text.
 
+For a client that embeds agents in its own app (DearSQL's assistant):
+- `thread.create` takes `meta` (any JSON, kept with the thread and saved, returned in its record, never read by the core) and `mcp` (`{url, name, token}`: an HTTP MCP server offered to the agent when its session starts, on this machine only).
+- `thread.setMeta {meta}` replaces the meta. `thread.setMcp {url, name, token}` replaces the server; it applies from the agent's next session start.
+- The MCP token is never saved or sent back: a record shows only `mcp: true|false`, and a client sends the server again after the core restarts (a new `instance` in `subscribe`).
+- `thread.send` takes `blocks` besides `text` and `files`: ACP content blocks sent after them as they are (a table's DDL as a `resource`). A message with blocks is queued like any other but not steered into a running turn.
+
 The schema of the last release is kept in the repository, and a test fails on any change that would break an older client: a removed method or field, a new required input, an input that accepts less.
 A real break needs a new generation, chosen on purpose.
 

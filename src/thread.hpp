@@ -68,6 +68,12 @@ public:
     std::string cwd;       // absolute, on the host
     std::string root;      // the project's folder when cwd is a worktree of it; else empty
     bool wantWorktree = false; // the first message makes a worktree and works there
+    nlohmann::json meta; // a client's own data (dearsql: its connection id), kept with the thread and not read here
+    // an http mcp server offered to the agent when its session starts, on this machine only. the token is never saved:
+    // a client sends it again (thread.setMcp) after a core restart
+    struct Mcp {
+        std::string url, name, token;
+    } mcp;
     std::string sessionId; // the agent's id for this conversation: what a restart resumes
     long long updatedAt = 0; // unix seconds of the last prompt or reply
     long long ownWriteAt = 0; // the same, for this app only: the agent's transcript was last written by it, not by a terminal
@@ -78,6 +84,7 @@ public:
         std::string text;
         std::vector<std::string> files;
         long long at = 0; // when it was queued (ms since start): the trace says how long it waited
+        nlohmann::json extra; // blocks after the text and files
     };
     std::vector<Queued> queue; // sent one by one as turns end
     std::string terminalCommand;    // a sign-in to run in this thread's terminal: taken by the app
@@ -156,7 +163,8 @@ public:
     }
     // files: local paths. on this machine images go along as pictures, other files as links; on a
     // host every file goes as a link to its copy there
-    void send(const std::string& text, const std::vector<std::string>& files = {});
+    // extra: more acp content blocks (a client's resource blocks), sent after the text and files
+    void send(const std::string& text, const std::vector<std::string>& files = {}, const nlohmann::json& extra = nullptr);
     // files already copied to the host (local path -> path there), for the next send
     void preUploaded(const std::map<std::string, std::string>& remote) {
         uploaded_.remote.insert(remote.begin(), remote.end());
@@ -244,6 +252,7 @@ private:
     void showTail(const std::string& text, bool older);
     bool tailTried_ = false;
     std::string uploadText_;
+    nlohmann::json uploadExtra_, heldExtra_;
     std::vector<std::string> uploadFiles_;
     bool uploadDropped_ = false; // stopped meanwhile: the message is not sent
     Uploaded uploaded_;          // answers for the re-entered send()
