@@ -82,10 +82,10 @@ namespace {
             return nullptr;
         }
         const std::string system = firstLine(*session, "uname -sm");
-        const bool linux = system.starts_with("Linux ");
-        // a linux host builds the embedded source; another system gets this build's helper if it is the same
-        const std::string bytes = linux ? helperSource() : helperBytes();
-        if (!linux && (bytes.empty() || system != helperPlatform())) {
+        const bool onLinux = system.starts_with("Linux ");
+        // a onLinux host builds the embedded source; another system gets this build's helper if it is the same
+        const std::string bytes = onLinux ? helperSource() : helperBytes();
+        if (!onLinux && (bytes.empty() || system != helperPlatform())) {
             trace::warn("watch.skipped", std::format("{} is {}, no helper for it", host, system));
             return nullptr;
         }
@@ -104,11 +104,11 @@ namespace {
             firstLine(*session, "mkdir -p " + quoted(dir));
             // a temporary name, then a rename: two ImCodes starting together cannot run a half-written file
             const std::string temp = std::format("{}.{:x}", path, std::random_device{}());
-            if (!session->write(linux ? temp + ".c" : temp, bytes, failed)) {
+            if (!session->write(onLinux ? temp + ".c" : temp, bytes, failed)) {
                 trace::warn("watch.skipped", "upload: " + failed);
                 return nullptr;
             }
-            const std::string build = linux ? "cc -w -O2 -o " + quoted(temp) + " " + quoted(temp + ".c") + " 2>&1 && " : "";
+            const std::string build = onLinux ? "cc -w -O2 -o " + quoted(temp) + " " + quoted(temp + ".c") + " 2>&1 && " : "";
             const std::string done = firstLine(*session, build + "chmod 755 " + quoted(temp) + " && mv " + quoted(temp) + " " + quoted(path) +
                                                              " && echo yes");
             firstLine(*session, "rm -f " + quoted(temp + ".c") + " " + quoted(temp));
