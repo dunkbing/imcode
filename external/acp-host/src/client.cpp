@@ -104,7 +104,18 @@ namespace {
         };
         const std::string text = (*patch)["text"].get<std::string>();
         AcpToolCall::Diff* cur = nullptr;
-        bool inHunk = false;
+        // a hunk is counted from its @@ -a,b +c,d @@ header: inside it, a removed "-- x" line reads
+        // "--- x" and must not pass for the next file's header
+        long oldLeft = 0, newLeft = 0;
+        bool hunks = false; // the current file has had one: a "--- " now is the next file
+        const auto count = [](const std::string& line, char sign) {
+            const size_t at = line.find(sign, 2);
+            if (at == std::string::npos) {
+                return 0L;
+            }
+            const size_t comma = line.find(',', at), space = line.find(' ', at);
+            return comma != std::string::npos && comma < space ? std::atol(line.c_str() + comma + 1) : 1L;
+        };
         for (size_t pos = 0; pos < text.size();) {
             size_t end = text.find('\n', pos);
             if (end == std::string::npos) {
@@ -112,35 +123,37 @@ namespace {
             }
             const std::string line = text.substr(pos, end - pos);
             pos = end + 1;
-            if (line.starts_with("diff --git ") || (line.starts_with("--- ") && (!cur || inHunk))) {
-                out.push_back({"", "", ""}); // a new file (a bare unified diff has no diff --git line)
-                cur = &out.back();
-                inHunk = false;
+            if ((oldLeft > 0 || newLeft > 0) && line.starts_with("\\")) {
+                continue; // \ No newline at end of file
             }
-            if (line.starts_with("--- ") || line.starts_with("+++ ")) {
-                inHunk = false;
-                // +++ comes second, so the new name wins (a move); /dev/null is an add or delete
-                if (const std::string name = line.substr(4); name != "/dev/null" && cur) {
-                    cur->path = absolute(name);
+            if ((oldLeft > 0 || newLeft > 0) && (line.empty() || line[0] == ' ' || line[0] == '-' || line[0] == '+')) {
+                const char sign = line.empty() ? ' ' : line[0]; // blank: a context line that lost its space
+                const std::string body = (line.empty() ? "" : line.substr(1)) + "\n";
+                if (sign != '+') {
+                    cur->oldText += body;
+                    --oldLeft;
+                }
+                if (sign != '-') {
+                    cur->newText += body;
+                    --newLeft;
                 }
                 continue;
             }
-            if (line.starts_with("diff --git ")) {
-                continue;
+            oldLeft = newLeft = 0; // a short hunk: this line is a header again
+            if (line.starts_with("diff --git ") || (line.starts_with("--- ") && (!cur || hunks))) {
+                out.push_back({"", "", ""}); // a new file (a bare unified diff has no diff --git line)
+                cur = &out.back();
+                hunks = false;
             }
-            if (line.starts_with("@@")) {
-                inHunk = cur != nullptr;
-                continue;
-            }
-            if (!inHunk || line.empty() || line[0] == '\\') {
-                continue;
-            }
-            const std::string body = line.substr(1) + "\n";
-            if (line[0] == ' ' || line[0] == '-') {
-                cur->oldText += body;
-            }
-            if (line[0] == ' ' || line[0] == '+') {
-                cur->newText += body;
+            if (cur && (line.starts_with("--- ") || line.starts_with("+++ "))) {
+                // +++ comes second, so the new name wins (a move); /dev/null is an add or delete
+                if (const std::string name = line.substr(4); name != "/dev/null") {
+                    cur->path = absolute(name);
+                }
+            } else if (cur && line.starts_with("@@ ")) {
+                oldLeft = count(line, '-');
+                newLeft = count(line, '+');
+                hunks = true;
             }
         }
         std::erase_if(out, [](const AcpToolCall::Diff& d) { return d.path.empty(); });

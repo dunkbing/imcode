@@ -78,6 +78,17 @@ namespace {
                     send({{"sessionUpdate", "state_update"}, {"state", "idle"}, {"stopReason", "error"}, {"error", {{"code", -32603}, {"message", "model overloaded"}}}});
                     return;
                 }
+                if (text == "two files") {
+                    // a bare unified diff (no diff --git lines) of two files; the first removes a
+                    // "-- old comment" line, which reads "--- old comment" inside its hunk
+                    send({{"sessionUpdate", "tool_call_update"}, {"toolCallId", "t2"}, {"title", "Edit"}, {"status", "completed"},
+                          {"content", {{{"type", "diff"},
+                                        {"changes", {{{"operation", "modify"}, {"path", "/w/q.sql"}}, {{"operation", "modify"}, {"path", "/w/b.txt"}}}},
+                                        {"patch", {{"format", "git_patch"},
+                                                   {"text", "--- q.sql\n+++ q.sql\n@@ -1,3 +1,2 @@\n--- old comment\n select 1;\n\n--- b.txt\n+++ b.txt\n@@ -1 +1 @@\n-p\n+q\n\\ No newline at end of file\n"}}}}}}});
+                    send({{"sessionUpdate", "state_update"}, {"state", "idle"}, {"stopReason", "end_turn"}});
+                    return;
+                }
                 send({{"sessionUpdate", "agent_message_chunk"}, {"messageId", "m1"}, {"content", {{"type", "text"}, {"text", "Hel"}}}});
                 send({{"sessionUpdate", "agent_message_chunk"}, {"messageId", "m1"}, {"content", {{"type", "text"}, {"text", "lo"}}}});
                 send({{"sessionUpdate", "agent_message"}, {"messageId", "m1"}, {"content", {{{"type", "text"}, {"text", "Hello"}}}}});
@@ -230,6 +241,78 @@ namespace {
         std::puts("v2 turn: ok");
     }
 
+    // a v1-only agent that answers one initialize per connection: auto offers v2, gets v1, and the
+    // v1 re-initialize is refused, so the client starts over on a new connection, on v1
+    struct StrictV1Agent : acp::Agent {
+        int inits = 0;
+        std::vector<int> versions; // protocolVersion of each initialize that got an answer
+        acp::InitializeResponse initialize(const acp::InitializeRequest& req) override {
+            if (inits++ > 0) {
+                throw acp::RpcError{acp::ErrorCode::InvalidRequest, "already initialized", json()};
+            }
+            versions.push_back(req.protocolVersion);
+            acp::InitializeResponse r;
+            r.protocolVersion = 1;
+            return r;
+        }
+        acp::NewSessionResponse newSession(const acp::NewSessionRequest&) override {
+            return {.sessionId = "v1-session"};
+        }
+        acp::PromptResponse prompt(const acp::PromptRequest&) override {
+            return {.stopReason = "end_turn"};
+        }
+    };
+
+    void reconnectOnV1() {
+        std::vector<std::unique_ptr<StrictV1Agent>> agents;
+        std::vector<std::unique_ptr<acp::AgentConnection>> conns;
+        int opens = 0;
+        AcpClient client;
+        const auto [ok, err] = client.startOver(
+            [&](auto, std::string&) -> std::unique_ptr<acp::Transport> {
+                ++opens;
+                auto [agentSide, clientSide] = acp::pipePair();
+                agents.push_back(std::make_unique<StrictV1Agent>());
+                conns.push_back(std::make_unique<acp::AgentConnection>(static_cast<acp::Agent&>(*agents.back()), std::move(agentSide)));
+                return std::move(clientSide);
+            },
+            "/w");
+        CHECK(ok && err.empty());
+        std::vector<AcpEvent> all;
+        until(client, AcpEvent::Type::SessionReady, all);
+        bool restarted = false;
+        for (const auto& ev : all) {
+            restarted = restarted || (ev.type == AcpEvent::Type::Info && ev.text == "Restarting the agent on ACP v1...");
+            CHECK(ev.type != AcpEvent::Type::Error);
+        }
+        CHECK(restarted && opens == 2 && client.sessionId() == "v1-session");
+        CHECK(agents[0]->versions == std::vector<int>{2}); // the v2 offer, answered with 1
+        CHECK(agents[1]->versions == std::vector<int>{1}); // the restart sends v1 only
+        client.stop();
+        for (auto& c : conns) {
+            c->close();
+        }
+        std::puts("a v1 agent refuses the re-initialize: restarted on v1: ok");
+    }
+
+    void twoFileDiff() {
+        Rig rig;
+        std::vector<AcpEvent> all;
+        until(rig.client, AcpEvent::Type::SessionReady, all);
+        rig.client.prompt(json::array({acp::textBlock("two files")}));
+        until(rig.client, AcpEvent::Type::TurnEnded, all);
+        std::vector<AcpToolCall::Diff> diffs;
+        for (const auto& ev : all) {
+            if (ev.type == AcpEvent::Type::ToolCall) {
+                diffs = ev.tool.diffs;
+            }
+        }
+        CHECK(diffs.size() == 2);
+        CHECK(diffs[0].path == "/w/q.sql" && diffs[0].oldText == "-- old comment\nselect 1;\n\n" && diffs[0].newText == "select 1;\n\n");
+        CHECK(diffs[1].path == "/w/b.txt" && diffs[1].oldText == "p\n" && diffs[1].newText == "q\n");
+        std::puts("v2 diff from a two-file patch: ok");
+    }
+
     void failedTurn() {
         Rig rig;
         std::vector<AcpEvent> all;
@@ -262,8 +345,14 @@ namespace {
 } // namespace
 
 int main() {
+#ifdef _WIN32
+    _putenv_s("IMCODE_ACP_PROTOCOL", "auto");
+#else
     setenv("IMCODE_ACP_PROTOCOL", "auto", 1);
+#endif
     turn();
+    twoFileDiff();
+    reconnectOnV1();
     failedTurn();
     resume(false);
     resume(true);
