@@ -5,7 +5,7 @@
 #if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(_WIN32)
 #include "core_dock.hpp"
 #endif
-#if !TARGET_OS_IPHONE
+#if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(_WIN32) // glfw shells; linux is gtk
 #include <GLFW/glfw3.h>
 #endif
 #include "text.hpp"
@@ -1314,7 +1314,7 @@ void App::linkPoll() {
     }
 }
 
-#if !TARGET_OS_IPHONE
+#if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(_WIN32)
 // the window as it was left: put back at launch (kept on a visible screen), saved a moment after it stops changing
 static void restoreWindow(GLFWwindow* w, const std::vector<int>& rect) {
     if (!w || rect.size() != 4) {
@@ -1404,7 +1404,7 @@ void App::frame() {
             }
         }
     } stallEnd;
-#if !TARGET_OS_IPHONE
+#if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(_WIN32)
     trackWindow();
 #endif
     // one line a second while frames are drawn: how many, how long, how many missed 60 fps
@@ -2229,7 +2229,9 @@ int main(int argc, char** argv) {
     if (!shell.create(config, app)) {
         return 1;
     }
+#if defined(__APPLE__) || defined(_WIN32) // shortcut: the window place is not kept on linux (gtk shell), add it there when imshell exposes it
     restoreWindow(shell.glfwWindow(), restore);
+#endif
     // a click on a "finished" notification opens its thread (set before the loop: a click that
     // launched the app waits for it)
     imshell::notifications::OnPress([](const std::string& id) {
