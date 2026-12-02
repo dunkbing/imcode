@@ -1,6 +1,6 @@
 #!/bin/sh
-# a signed, notarized ImCode.app for apple silicon, built on this mac (ci has no signing keys):
-# build-release/imcode-macos-arm64.zip, uploaded to the release of TAG when one is given (and its SHA256SUMS updated).
+# a signed, notarized ImCode.app for apple silicon, built on this mac (ci has no signing keys): build-release/
+# ImCode-macos-arm64.dmg (for people) and imcode-macos-arm64.zip (the updater), both notarized; uploading them is a step of its own.
 #   scripts/release-mac v0.1.3   # after ci made the tag's draft: its Linux cores go inside
 #   scripts/release-mac          # a local build, with the cores already in build-core-linux/
 # needs the "Developer ID Application" identity in the keychain and the notarytool profile notarytool-dearsql
@@ -49,13 +49,14 @@ cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TA
 cmake --build build-release -j 8 --target imcode-app # signs, zips, notarizes and staples (imshell's macos-app.cmake)
 spctl -a -vv build-release/ImCode.app
 
-if [ -n "$tag" ]; then
-    zip=build-release/imcode-macos-arm64.zip
-    gh release upload "$tag" "$zip" --clobber
-    # the draft's checksums, with the zip's line replaced
-    grep -v ' imcode-macos-arm64.zip$' "$tmp/SHA256SUMS" > "$tmp/sums" || true
-    (cd build-release && shasum -a 256 imcode-macos-arm64.zip) >> "$tmp/sums"
-    mv "$tmp/sums" "$tmp/SHA256SUMS"
-    gh release upload "$tag" "$tmp/SHA256SUMS" --clobber
-    echo "$zip is on $tag"
-fi
+# the dmg people download (the zip stays for the updater), notarized and stapled on its own
+dmg=build-release/ImCode-macos-arm64.dmg
+rm -f "$dmg"
+create-dmg --volname ImCode --volicon build-release/ImCode.app/Contents/Resources/ImCode.icns \
+    --window-pos 200 120 --window-size 600 400 --icon-size 100 \
+    --icon ImCode.app 150 190 --hide-extension ImCode.app --app-drop-link 450 190 \
+    "$dmg" build-release/ImCode.app
+xcrun notarytool submit "$dmg" --keychain-profile "$IMSHELL_NOTARY_PROFILE" --wait
+xcrun stapler staple "$dmg"
+spctl -a -vv -t open --context context:primary-signature "$dmg"
+echo "ready: $dmg, build-release/imcode-macos-arm64.zip"
