@@ -14,6 +14,151 @@ namespace {
     double msSince(std::chrono::steady_clock::time_point since) {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count();
     }
+
+    acp::Protocol protocolFromEnv() {
+        const char* v = std::getenv("IMCODE_ACP_PROTOCOL");
+        const std::string s = v ? v : "";
+        return s == "auto" ? acp::Protocol::Auto : s == "v2" ? acp::Protocol::V2 : acp::Protocol::V1;
+    }
+
+    // AcpEvent carries the v1 shapes: v2 values are mapped onto them
+    acp::AuthMethod authFromV2(const acp::v2::AuthMethod& m) {
+        acp::AuthMethod out{m.methodId, m.name, m.description, m.type == "agent" ? "" : m.type, m.args, {}, m.meta};
+        for (const auto& e : m.env) {
+            out.env.emplace_back(e.name, e.value);
+        }
+        return out;
+    }
+
+    // configId/groupId were id/group in v1; the rest of the shape is the same
+    nlohmann::json v1Names(nlohmann::json j) {
+        if (j.is_array()) {
+            for (auto& e : j) {
+                e = v1Names(std::move(e));
+            }
+        } else if (j.is_object()) {
+            nlohmann::json out = nlohmann::json::object();
+            for (auto& [k, v] : j.items()) {
+                out[k == "configId" ? "id" : k == "groupId" ? "group" : k] = v1Names(v);
+            }
+            return out;
+        }
+        return j;
+    }
+    std::vector<acp::ConfigOption> configFromV2(const nlohmann::json& result) {
+        return acp::configOptionsFromJson(v1Names(result.is_object() ? result.value("configOptions", nlohmann::json::array()) : result));
+    }
+
+    // terminal_output_chunk data. \r dropped: agents run commands on a pty (CRLF)
+    std::string fromBase64(const std::string& in) {
+        static const std::string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::string out;
+        int bits = 0, value = 0;
+        for (const char c : in) {
+            const size_t i = chars.find(c);
+            if (i == std::string::npos) {
+                continue; // padding, line breaks
+            }
+            value = (value << 6) | static_cast<int>(i);
+            if ((bits += 6) >= 8) {
+                bits -= 8;
+                if (const char b = static_cast<char>((value >> bits) & 0xff); b != '\r') {
+                    out += b;
+                }
+            }
+        }
+        return out;
+    }
+
+    // a v2 diff has no old and new text, only changes[] and maybe a git patch. thread.cpp
+    // diffs old against new, so each file's hunks become an old text (context and -) and a
+    // new text (context and +): the same +/- lines come out.
+    // shortcut: line numbers and the gaps between hunks are lost; read the patch's @@ lines
+    // if the viewer ever shows numbers
+    std::vector<AcpToolCall::Diff> diffsFromV2(const nlohmann::json& item) {
+        std::vector<std::string> paths;
+        for (const auto& c : item.value("changes", nlohmann::json::array())) {
+            if (c.is_object() && c.contains("path") && c["path"].is_string()) {
+                paths.push_back(c["path"].get<std::string>());
+            }
+        }
+        const auto patch = item.find("patch");
+        std::vector<AcpToolCall::Diff> out;
+        if (patch == item.end() || !patch->is_object() || !patch->contains("text") || !(*patch)["text"].is_string()) {
+            for (const auto& p : paths) {
+                out.push_back({p, "", ""});
+            }
+            return out;
+        }
+        // the patch names files relative to the repo (b/src/x.cpp): map each to its absolute change path
+        const auto absolute = [&](std::string rel) {
+            if (rel.starts_with("a/") || rel.starts_with("b/")) {
+                rel = rel.substr(2);
+            }
+            for (const auto& p : paths) {
+                if (p == rel || p.ends_with("/" + rel)) {
+                    return p;
+                }
+            }
+            return paths.size() == 1 ? paths.front() : rel;
+        };
+        const std::string text = (*patch)["text"].get<std::string>();
+        AcpToolCall::Diff* cur = nullptr;
+        // a hunk is counted from its @@ -a,b +c,d @@ header: inside it, a removed "-- x" line reads
+        // "--- x" and must not pass for the next file's header
+        long oldLeft = 0, newLeft = 0;
+        bool hunks = false; // the current file has had one: a "--- " now is the next file
+        const auto count = [](const std::string& line, char sign) {
+            const size_t at = line.find(sign, 2);
+            if (at == std::string::npos) {
+                return 0L;
+            }
+            const size_t comma = line.find(',', at), space = line.find(' ', at);
+            return comma != std::string::npos && comma < space ? std::atol(line.c_str() + comma + 1) : 1L;
+        };
+        for (size_t pos = 0; pos < text.size();) {
+            size_t end = text.find('\n', pos);
+            if (end == std::string::npos) {
+                end = text.size();
+            }
+            const std::string line = text.substr(pos, end - pos);
+            pos = end + 1;
+            if ((oldLeft > 0 || newLeft > 0) && line.starts_with("\\")) {
+                continue; // \ No newline at end of file
+            }
+            if ((oldLeft > 0 || newLeft > 0) && (line.empty() || line[0] == ' ' || line[0] == '-' || line[0] == '+')) {
+                const char sign = line.empty() ? ' ' : line[0]; // blank: a context line that lost its space
+                const std::string body = (line.empty() ? "" : line.substr(1)) + "\n";
+                if (sign != '+') {
+                    cur->oldText += body;
+                    --oldLeft;
+                }
+                if (sign != '-') {
+                    cur->newText += body;
+                    --newLeft;
+                }
+                continue;
+            }
+            oldLeft = newLeft = 0; // a short hunk: this line is a header again
+            if (line.starts_with("diff --git ") || (line.starts_with("--- ") && (!cur || hunks))) {
+                out.push_back({"", "", ""}); // a new file (a bare unified diff has no diff --git line)
+                cur = &out.back();
+                hunks = false;
+            }
+            if (cur && (line.starts_with("--- ") || line.starts_with("+++ "))) {
+                // +++ comes second, so the new name wins (a move); /dev/null is an add or delete
+                if (const std::string name = line.substr(4); name != "/dev/null") {
+                    cur->path = absolute(name);
+                }
+            } else if (cur && line.starts_with("@@ ")) {
+                oldLeft = count(line, '-');
+                newLeft = count(line, '+');
+                hunks = true;
+            }
+        }
+        std::erase_if(out, [](const AcpToolCall::Diff& d) { return d.path.empty(); });
+        return out;
+    }
     // passes lines through and reports each one: the log view of what crossed the wire
     class TracedTransport : public acp::Transport {
     public:
@@ -102,6 +247,14 @@ AcpClient::start(const std::vector<std::string>& argv, const std::string& cwd,
     sessionRequested_ = false;
     initialized_ = false;
     startParams_ = {argv, cwd, mcpUrl, mcpName, mcpToken, extraEnv};
+    // v1 stays exactly what it was: the same connection and the same initialize
+    protocol_ = forceV1_ ? acp::Protocol::V1 : protocolFromEnv();
+    v2_ = false;
+    const auto connect = [this](std::unique_ptr<acp::Transport> t) {
+        conn_ = protocol_ == acp::Protocol::V1
+                    ? std::make_unique<acp::Connection>(*this, traced(std::move(t)))
+                    : std::make_unique<acp::Connection>(static_cast<acp::Client&>(*this), static_cast<acp::v2::Client&>(*this), traced(std::move(t)));
+    };
 
     if (open_) {
         std::string err;
@@ -109,7 +262,7 @@ AcpClient::start(const std::vector<std::string>& argv, const std::string& cwd,
         if (!transport) {
             return {false, err};
         }
-        conn_ = std::make_unique<acp::Connection>(*this, traced(std::move(transport)));
+        connect(std::move(transport));
     } else {
         if (!opts.onStderr) {
             opts.onStderr = [this](const std::string& line) { agentStderr(line); };
@@ -118,14 +271,20 @@ AcpClient::start(const std::vector<std::string>& argv, const std::string& cwd,
         if (!process) {
             return {false, err};
         }
-        conn_ = std::make_unique<acp::Connection>(*this, traced(std::move(process)));
+        connect(std::move(process));
     }
     AcpHost::logf(acp::LogLevel::Info, "ACP: transport up {:.0f} ms after launch, sending initialize", msSince(launchedAt_));
     // no fs and no terminal (acp v2 drops both). terminal sign-in
     // yes: claude offers no method without it (the panel opens the system terminal)
     acp::ClientCapabilities caps;
     caps.authTerminal = true;
-    conn_->initialize(caps, acp::kProtocolVersion, [this](acp::Response r) { onInitialized(r); });
+    if (protocol_ == acp::Protocol::V1) {
+        conn_->initialize(caps, acp::kProtocolVersion, [this](acp::Response r) { onInitialized(r); });
+    } else {
+        // auto: offer v2, a v1 agent gets a v1 initialize with these caps (terminal sign-in kept)
+        acp::Handshake hs{.protocol = protocol_, .info = {"imcode", "", "0.1.0", {}}, .capabilities = caps};
+        conn_->handshake(hs, [this](acp::Response r) { onInitialized(r); });
+    }
     return {true, ""};
 }
 
@@ -139,25 +298,56 @@ void AcpClient::onInitialized(const acp::Response& r) {
     AcpHost::logf(acp::LogLevel::Info, "ACP: initialize answered {:.0f} ms after launch (ok={})", msSince(launchedAt_), r.ok());
     initialized_ = true;
     if (!r.ok()) {
+        if (r.error->code == acp::v2::ErrorCode::ReconnectWithV1) {
+            // a v1 agent that will not take a second initialize: start over on v1. this is the
+            // reader thread, which stop() joins, so tick() does it
+            AcpHost::logf(acp::LogLevel::Info, "ACP: agent refused the v1 re-initialize, restarting on v1");
+            restartV1_ = true;
+            AcpHost::wake();
+            return;
+        }
         pushEvent({.type = AcpEvent::Type::Error, .text = r.error->describe()});
         return;
     }
-    const auto init = acp::InitializeResult::fromJson(r.result);
-    loadSession_ = init.agentCapabilities.loadSession;
-    steering_ = init.meta.is_object() && init.meta.value("steering", nlohmann::json::object()).value("supported", false);
-    resumeSession_ = init.agentCapabilities.sessionResume;
-    listSessions_ = init.agentCapabilities.sessionList;
-    authMethods_ = init.authMethods;
+    v2_ = conn_->protocolVersion() == 2;
+    bool mcpHttp = false;
+    if (v2_) {
+        const auto init = acp::v2::InitializeResponse::fromJson(r.result);
+        loadSession_ = resumeSession_ = listSessions_ = init.capabilities.session; // baseline in v2
+        // shortcut: v2 steers with a plain session/prompt during a turn (steering vs queueing is up to
+        // the agent); not wired, so steer() answers unsupported on v2 and the app stops the turn instead
+        steering_ = false;
+        authMethods_.clear();
+        for (const auto& m : init.authMethods) {
+            authMethods_.push_back(authFromV2(m));
+        }
+        mcpHttp = init.capabilities.mcpHttp;
+    } else {
+        const auto init = acp::InitializeResult::fromJson(r.result);
+        loadSession_ = init.agentCapabilities.loadSession;
+        steering_ = init.meta.is_object() && init.meta.value("steering", nlohmann::json::object()).value("supported", false);
+        resumeSession_ = init.agentCapabilities.sessionResume;
+        listSessions_ = init.agentCapabilities.sessionList;
+        authMethods_ = init.authMethods;
+        mcpHttp = init.agentCapabilities.mcpHttp;
+    }
+    AcpHost::logf(acp::LogLevel::Info, "ACP: protocol v{}", v2_ ? 2 : 1);
 
     mcpServers_ = json::array();
-    if (!mcpUrl_.empty() && init.agentCapabilities.mcpHttp) {
-        acp::McpServerHttp server;
-        server.name = mcpName_;
-        server.url = mcpUrl_;
+    if (!mcpUrl_.empty() && mcpHttp) {
+        std::vector<std::pair<std::string, std::string>> headers;
         if (!mcpToken_.empty()) {
-            server.headers.emplace_back("Authorization", "Bearer " + mcpToken_);
+            headers.emplace_back("Authorization", "Bearer " + mcpToken_);
         }
-        mcpServers_.push_back(server.toJson());
+        if (v2_) {
+            mcpServers_.push_back(acp::v2::McpServerHttp{mcpName_, mcpUrl_, headers, {}}.toJson());
+        } else {
+            acp::McpServerHttp server;
+            server.name = mcpName_;
+            server.url = mcpUrl_;
+            server.headers = headers;
+            mcpServers_.push_back(server.toJson());
+        }
     }
     if (authFirst_ && !preferredAuth_.empty()) {
         authFirst_ = false;
@@ -176,6 +366,30 @@ void AcpClient::retrySession() {
 void AcpClient::openSession() {
     sessionAskedAt_ = std::chrono::steady_clock::now();
     sessionRequested_ = true;
+    if (v2_) {
+        // session/load is gone: session/resume replays from the start when asked, ending at replay_complete
+        if (!resumeSessionId_.empty()) {
+            acp::v2::ResumeSessionRequest req;
+            req.sessionId = resumeSessionId_;
+            req.cwd = cwd_;
+            req.mcpServers = mcpServers_;
+            const bool replay = !historyShown_;
+            if (replay) {
+                req.replayFrom = acp::v2::replayFromStart();
+            }
+            replayPending_ = replay;
+            readyAfterReplay_ = false;
+            conn_->resumeSession(req, [this, replay](acp::Response res) {
+                onSessionOpened(replay ? "session/load" : "session/resume", res);
+            });
+            return;
+        }
+        acp::v2::NewSessionRequest req;
+        req.cwd = cwd_;
+        req.mcpServers = mcpServers_;
+        conn_->newSession(req, [this](acp::Response res) { onSessionOpened("session/new", res); });
+        return;
+    }
     if (!resumeSessionId_.empty() && historyShown_ && resumeSession_) {
         acp::ResumeSessionRequest req;
         req.sessionId = resumeSessionId_;
@@ -253,7 +467,7 @@ void AcpClient::authenticateWith(const std::string& methodId) {
     pushEvent({.type = AcpEvent::Type::Info,
                .text = "Signing in: " + name + ". If a browser window opened, finish there."});
     signingIn_ = true;
-    conn_->authenticate(methodId, [this](acp::Response res) {
+    auto done = [this](acp::Response res) {
         signingIn_ = false;
         if (!res.ok()) {
             pushEvent({.type = AcpEvent::Type::Error,
@@ -266,7 +480,12 @@ void AcpClient::authenticateWith(const std::string& methodId) {
         } else {
             openSession();
         }
-    });
+    };
+    if (v2_) {
+        conn_->authLogin(methodId, std::move(done));
+    } else {
+        conn_->authenticate(methodId, std::move(done));
+    }
 }
 
 // before any session: authenticate in place. after one: restart the process and
@@ -290,14 +509,18 @@ void AcpClient::authenticate(const std::string& methodId) {
 }
 
 void AcpClient::tick() {
-    if (restartMethod_.empty()) {
+    if (restartMethod_.empty() && !restartingV1_) {
         {
             std::lock_guard lock(restartMutex_);
             restartMethod_.swap(pendingRestartAuth_);
         }
-        if (restartMethod_.empty())
-            return;
-        pushEvent({.type = AcpEvent::Type::Info, .text = "Restarting the agent to sign in..."});
+        if (restartMethod_.empty()) {
+            if (!restartV1_.exchange(false))
+                return;
+            restartingV1_ = true;
+        }
+        pushEvent({.type = AcpEvent::Type::Info,
+                   .text = restartingV1_ ? "Restarting the agent on ACP v1..." : "Restarting the agent to sign in..."});
         // stopping waits up to a second for the process and joins its reader: not
         // here. ponytail: a late reply from the old process still reaches us
         stopping_.start([old = std::shared_ptr<acp::Connection>(std::move(conn_))] {
@@ -311,6 +534,14 @@ void AcpClient::tick() {
     }
     if (stopping_.isRunning() && !stopping_.check())
         return;
+    if (std::exchange(restartingV1_, false)) {
+        forceV1_ = true;
+        const StartParams p = startParams_;
+        if (auto [ok, err] = start(p.argv, p.cwd, p.mcpUrl, p.mcpName, p.mcpToken, resumeSessionId_, p.extraEnv, preferredAuth_); !ok) {
+            pushEvent({.type = AcpEvent::Type::Error, .text = err});
+        }
+        return;
+    }
     const std::string method = std::exchange(restartMethod_, {});
     const StartParams p = startParams_;
     authFirst_ = true;
@@ -324,6 +555,7 @@ void AcpClient::onSessionOpened(const std::string& method, const acp::Response& 
     AcpHost::logf(acp::LogLevel::Info, "ACP: {} answered in {:.0f} ms ({:.0f} ms after launch, ok={})", method,
                   msSince(sessionAskedAt_), msSince(launchedAt_), r.ok());
     if (!r.ok()) {
+        replayPending_ = false;
         if (isAuthError(*r.error) && !authMethods_.empty()) {
             handleAuthError(*r.error);
             return;
@@ -344,15 +576,37 @@ void AcpClient::onSessionOpened(const std::string& method, const acp::Response& 
         std::lock_guard lock(stateMutex_);
         sessionId_ = method == "session/new" ? r.result.value("sessionId", "") : resumeSessionId_;
     }
-    pushEvent({.type = AcpEvent::Type::ConfigOptions,
-               .configOptions = acp::configOptionsFromJson(r.result)});
+    if (!v2_) {
+        pushEvent({.type = AcpEvent::Type::ConfigOptions,
+                   .configOptions = acp::configOptionsFromJson(r.result)});
+    } else {
+        pushEvent({.type = AcpEvent::Type::ConfigOptions, .configOptions = configFromV2(r.result)});
+        // v2 answers session/new and resume with the commands too, instead of an update
+        AcpEvent commands{.type = AcpEvent::Type::Commands};
+        for (const auto& raw : r.result.value("availableCommands", json::array())) {
+            const auto c = acp::v2::AvailableCommand::fromJson(raw);
+            commands.commands.push_back({c.name, c.description, c.inputHint});
+        }
+        if (!commands.commands.empty()) {
+            pushEvent(std::move(commands));
+        }
+        if (replayPending_) { // the history is still coming: ready at replay_complete
+            readyAfterReplay_ = true;
+            AcpHost::logf(acp::LogLevel::Info, "ACP: {} answered, waiting for the replay", method);
+            return;
+        }
+    }
+    AcpHost::logf(acp::LogLevel::Info, "ACP: {} ready", method);
+    sessionOpenedReady();
+}
+
+void AcpClient::sessionOpenedReady() {
     json queued;
     {
         std::lock_guard lock(stateMutex_);
         sessionReady_ = true;
         queued.swap(queued_);
     }
-    AcpHost::logf(acp::LogLevel::Info, "ACP: {} ready", method);
     pushEvent({.type = AcpEvent::Type::SessionReady});
     if (!queued.is_null()) {
         prompt(queued);
@@ -364,6 +618,10 @@ void AcpClient::stop() {
         conn_->stop();
         conn_.reset();
     }
+    replayPending_ = readyAfterReplay_ = false; // the reader is joined: its state can go
+    sentText_.clear();
+    toolText_.clear();
+    terminalTool_.clear();
     sessionReady_ = false;
     turnActive_ = false;
     std::lock_guard lock(stateMutex_);
@@ -401,6 +659,23 @@ void AcpClient::prompt(const json& contentBlocks) {
         }
     }
     turnActive_ = true;
+    if (v2_) {
+        // answered at insertion; the turn ends at an idle state_update (sessionUpdate). an error
+        // here means the prompt never went in
+        conn_->prompt(acp::v2::PromptRequest{sessionId(), contentBlocks, "", {}}, [this](acp::Response r) {
+            if (r.ok()) {
+                return;
+            }
+            turnActive_ = false;
+            if (isAuthError(*r.error) && !authMethods_.empty()) {
+                authTried_ = false;
+                handleAuthError(*r.error);
+                return;
+            }
+            pushEvent({.type = AcpEvent::Type::Error, .text = r.error->describe()});
+        });
+        return;
+    }
     conn_->prompt(sessionId(), contentBlocks, [this](acp::Response r) {
         turnActive_ = false;
         if (!r.ok() && isAuthError(*r.error) && !authMethods_.empty()) {
@@ -457,18 +732,31 @@ void AcpClient::setConfigOption(const std::string& configId, std::string value) 
     if (!isSessionReady()) {
         return;
     }
-    conn_->setSessionConfigOption(sessionId(), configId, std::move(value), [this](acp::Response r) {
+    auto done = [this](acp::Response r) {
         if (!r.ok()) {
             pushEvent({.type = AcpEvent::Type::Error,
                        .text = "Could not change agent setting: " + r.error->describe()});
             return;
         }
         pushEvent({.type = AcpEvent::Type::ConfigOptions,
-                   .configOptions = acp::configOptionsFromJson(r.result)});
-    });
+                   .configOptions = v2_ ? configFromV2(r.result) : acp::configOptionsFromJson(r.result)});
+    };
+    if (v2_) {
+        conn_->setSessionConfigOption(acp::v2::SetSessionConfigOptionRequest{sessionId(), configId, "", value, {}}, std::move(done));
+    } else {
+        conn_->setSessionConfigOption(sessionId(), configId, std::move(value), std::move(done));
+    }
 }
 
 void AcpClient::respondPermission(const json& rpcId, const std::string& optionId) {
+    {
+        // the agent withdrew it: answered cancelled already, a late click goes nowhere
+        std::lock_guard lock(stateMutex_);
+        std::erase(openPermissions_, rpcId);
+        if (std::erase(withdrawn_, rpcId) > 0) {
+            return;
+        }
+    }
     if (conn_) {
         conn_->respondPermission(rpcId, optionId);
     }
@@ -565,6 +853,243 @@ void AcpClient::requestPermission(const acp::PermissionRequest& req) {
     ev.permission.title = req.toolCall.title.empty() ? "Agent action" : req.toolCall.title;
     ev.permission.options = req.options;
     pushEvent(std::move(ev));
+}
+
+// ---------------------------------------------------------------- acp::v2::Client
+
+// thread.cpp appends message text, so a whole-message upsert (or a chunk after one) sends only
+// what has not been sent for that message yet.
+// shortcut: an upsert that rewrites text already shown is dropped (logged); needs a replace
+// event in thread.cpp if an agent does that
+void AcpClient::pushText(AcpEvent::Type type, const std::string& messageId, const std::string& text, bool whole) {
+    std::string& sent = sentText_[messageId];
+    std::string add = text;
+    if (whole) {
+        if (!text.starts_with(sent)) {
+            AcpHost::logf(acp::LogLevel::Warn, "ACP: message {} rewritten by the agent; not shown", messageId);
+            return;
+        }
+        add = text.substr(sent.size());
+    }
+    if (add.empty()) {
+        return;
+    }
+    sent += add;
+    pushEvent({.type = type, .text = std::move(add)});
+}
+
+void AcpClient::sessionUpdate(const acp::v2::SessionNotification& n) {
+    using K = acp::v2::SessionUpdate::Kind;
+    using T = AcpEvent::Type;
+    const auto& u = n.update;
+    const auto str = [](const acp::v2::Field& f) { return acp::v2::fieldString(f); };
+    AcpEvent ev;
+    switch (u.kind) {
+    case K::UserMessageChunk:
+    case K::UserMessage:
+        if (!replayPending_) {
+            return; // the agent echoes the prompt it inserted; the app shows it already
+        }
+        pushText(T::UserMessageDelta, u.messageId, u.text, u.kind == K::UserMessage);
+        return;
+    case K::AgentMessageChunk:
+    case K::AgentMessage:
+        pushText(T::MessageDelta, u.messageId, u.text, u.kind == K::AgentMessage);
+        return;
+    case K::AgentThoughtChunk:
+    case K::AgentThought:
+        pushText(T::ThoughtDelta, u.messageId, u.text, u.kind == K::AgentThought);
+        return;
+    case K::StateUpdate:
+        if (replayPending_) {
+            return; // states from the replayed history, not this connection's turn
+        }
+        if (u.state == "running" || u.state == "requires_action") {
+            turnActive_ = true; // also a prompt another client sent, or a queued one starting
+            return;
+        }
+        if (u.state != "idle" || !turnActive_.exchange(false)) {
+            return; // the idle a resume starts with
+        }
+        sentText_.clear();
+        toolText_.clear();
+        terminalTool_.clear();
+        if (u.stopReason == "error" && u.error) {
+            if (isAuthError(*u.error) && !authMethods_.empty()) {
+                authTried_ = false; // credentials expired mid-conversation: ask again
+                handleAuthError(*u.error);
+                return;
+            }
+            pushEvent({.type = T::Error, .text = u.error->describe()});
+            return;
+        }
+        pushEvent({.type = T::TurnEnded, .text = u.stopReason});
+        return;
+    case K::ReplayComplete:
+        replayPending_ = false;
+        sentText_.clear();
+        toolText_.clear();
+        terminalTool_.clear();
+        if (readyAfterReplay_.exchange(false)) {
+            AcpHost::logf(acp::LogLevel::Info, "ACP: replay complete, session ready");
+            sessionOpenedReady();
+        }
+        return;
+    case K::ToolCallUpdate:
+    case K::ToolCallContentChunk: {
+        const bool chunk = u.kind == K::ToolCallContentChunk;
+        const std::string id = chunk ? u.toolCallId : u.toolCall.toolCallId;
+        const bool seen = toolText_.contains(id);
+        std::string& sent = toolText_[id];
+        // the first update creates the call; content comes whole (sent again on each update) or in chunks
+        ev.type = seen ? T::ToolCallUpdate : T::ToolCall;
+        ev.tool.id = id;
+        if (chunk) {
+            const json& item = u.content;
+            ev.tool.output = acp::contentBlockText(item.is_object() && item.contains("content") ? item["content"] : item);
+            sent += ev.tool.output;
+        } else {
+            const auto& c = u.toolCall;
+            ev.tool.title = str(c.title);
+            ev.tool.kind = str(c.kind);
+            ev.tool.status = str(c.status);
+            if (c.content) {
+                std::string text = c.contentText();
+                if (text.ends_with('\n')) {
+                    text.pop_back(); // its item separator: a growing item must still extend what was sent
+                }
+                ev.tool.output = text.starts_with(sent) ? text.substr(sent.size()) : std::string();
+                sent = text;
+                for (const auto& item : c.content->is_array() ? *c.content : json::array()) {
+                    if (item.is_object() && item.value("type", "") == "terminal" && item.contains("terminalId")) {
+                        terminalTool_[item.value("terminalId", "")] = id; // its output comes as terminal_output_chunk
+                    }
+                    if (item.is_object() && item.value("type", "") == "diff") {
+                        for (auto& d : diffsFromV2(item)) {
+                            ev.tool.diffs.push_back(std::move(d));
+                        }
+                    }
+                }
+            }
+            if (c.locations && c.locations->is_array()) {
+                for (const auto& l : *c.locations) {
+                    if (l.is_object() && l.contains("path") && l["path"].is_string()) {
+                        ev.tool.paths.push_back(l["path"].get<std::string>());
+                    }
+                }
+            }
+            if (ev.tool.paths.empty()) {
+                for (const auto& d : ev.tool.diffs) {
+                    ev.tool.paths.push_back(d.path);
+                }
+            }
+        }
+        break;
+    }
+    case K::TerminalOutputChunk: {
+        // a command's output, shown under the tool call that runs it.
+        // shortcut: output for a terminal no tool call has named yet (and whose id is not a call's) is dropped
+        const auto owner = terminalTool_.find(u.terminalId);
+        const std::string id = owner != terminalTool_.end() ? owner->second : u.terminalId;
+        if (!toolText_.contains(id)) {
+            return;
+        }
+        ev.type = T::ToolCallUpdate;
+        ev.tool.id = id;
+        ev.tool.output = fromBase64(u.data);
+        if (ev.tool.output.empty()) {
+            return;
+        }
+        break;
+    }
+    case K::PlanUpdate:
+        ev.type = T::Plan;
+        ev.plan = u.entries;
+        if (u.planType == "markdown" && !u.markdown.empty()) {
+            ev.plan.push_back({u.markdown, "medium", "in_progress", {}}); // shortcut: one entry, as text
+        }
+        break;
+    case K::PlanRemoved:
+        ev.type = T::Plan; // empty: the plan on screen clears
+        break;
+    case K::AvailableCommandsUpdate:
+        ev.type = T::Commands;
+        for (const auto& c : u.commands) {
+            ev.commands.push_back({c.name, c.description, c.inputHint});
+        }
+        break;
+    case K::ConfigOptionUpdate:
+        ev.type = T::ConfigOptions;
+        ev.configOptions = configFromV2(u.raw);
+        break;
+    case K::UsageUpdate:
+        ev.type = T::Usage;
+        ev.used = u.used;
+        ev.size = u.size;
+        if (u.cost && u.cost->is_object() && u.cost->contains("amount") && (*u.cost)["amount"].is_number()) {
+            ev.cost = (*u.cost)["amount"].get<double>();
+        }
+        break;
+    case K::SessionInfoUpdate:
+        if (str(u.title).empty()) {
+            return;
+        }
+        ev.type = T::Title;
+        ev.text = str(u.title);
+        break;
+    case K::Notice:
+        ev.type = T::Info;
+        ev.text = u.noticeTitle + (u.description.empty() ? "" : ": " + u.description);
+        if (ev.text.empty()) {
+            return;
+        }
+        break;
+    default:
+        return; // terminals, compaction, subagents and unknown kinds
+    }
+    pushEvent(std::move(ev));
+}
+
+void AcpClient::requestPermission(const acp::v2::PermissionRequest& req) {
+    AcpEvent ev;
+    ev.type = AcpEvent::Type::Permission;
+    ev.permission.rpcId = req.rpcId;
+    std::string title = req.title;
+    if (title.empty()) {
+        title = acp::v2::fieldString(req.toolCall.title);
+    }
+    if (title.empty()) {
+        title = "Agent action";
+    }
+    if (!req.description.empty()) {
+        title += "\n" + req.description;
+    }
+    if (req.subjectType == "command" && !req.command.empty()) {
+        title += "\n$ " + req.command; // the command subject: what would run
+    }
+    ev.permission.title = std::move(title);
+    ev.permission.options = req.options;
+    {
+        std::lock_guard lock(stateMutex_);
+        openPermissions_.push_back(req.rpcId);
+    }
+    pushEvent(std::move(ev));
+}
+
+// $/cancel_request: the agent no longer needs an answer (it moved on). answered cancelled once;
+// the card stays, and its click is a no-op (respondPermission)
+void AcpClient::cancelRequest(const acp::v2::CancelRequestNotification& n) {
+    {
+        std::lock_guard lock(stateMutex_);
+        if (std::erase(openPermissions_, n.requestId) == 0) {
+            return; // answered already, or not a permission
+        }
+        withdrawn_.push_back(n.requestId);
+    }
+    if (conn_) {
+        conn_->respondPermission(n.requestId, "");
+    }
+    pushEvent({.type = AcpEvent::Type::Info, .text = "The agent withdrew its request."});
 }
 
 void AcpClient::agentStderr(const std::string& line) {

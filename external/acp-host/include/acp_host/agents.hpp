@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-// The agent picker's catalog and how each entry gets launched. acp-cpp stays a
+// The agent picker's catalog and how each entry gets launched. acpp stays a
 // protocol library (like the official Rust crate): which agents exist, where to
 // find them on this machine, how to install them, is this library's business.
 namespace AcpAgents {
