@@ -1,11 +1,9 @@
 # every download of a release, on a v* tag (one draft release gets them all) or by hand:
 # - the Linux cores the app puts on Linux hosts over ssh (src/remote_core.cpp), embedded in the apps below
-# - macOS: a signed, notarized ImCode.app for apple silicon. secrets: MACOS_CERTIFICATE (the developer id
-#   application .p12, base64), MACOS_CERTIFICATE_PASSWORD, NOTARY_KEY (an app store connect api key .p8,
-#   base64), NOTARY_KEY_ID, NOTARY_ISSUER. variables, optional: IMCODE_APPCAST_URL, IMCODE_UPDATE_KEY
 # - Linux: an AppImage for x86_64 and aarch64 (scripts/package-linux.sh). variable, optional: IMCODE_MANIFEST_URL
 # - Windows: a portable zip for x64 and arm64 (no installer yet, so no auto-update there)
-# - the core alone for another app to ship (dearsql): imcode-core-{linux-x86_64,linux-aarch64,macos-arm64}, imcode-core-windows-{x64,arm64}.zip
+# - the core alone for another app to ship: imcode-core-{linux-x86_64,linux-aarch64}, imcode-core-windows-{x64,arm64}.zip
+# macOS is built, signed and notarized on a mac by scripts/release-mac TAG, which adds its zip to this draft (docs/release.md)
 name: release
 
 on:
@@ -55,93 +53,6 @@ jobs:
         with:
           name: imcode-core-linux-${{ matrix.arch }}
           path: build-core-linux/imcode-core-${{ matrix.arch }}
-
-  macos:
-    needs: core-linux
-    runs-on: macos-15
-    timeout-minutes: 120
-    env: # without the signing secrets only the core is built (ad hoc signed; another app signs it): no unsigned app for users
-      SIGNED: ${{ secrets.MACOS_CERTIFICATE != '' }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Linux cores
-        uses: actions/download-artifact@v4
-        with:
-          pattern: imcode-core-linux-*
-          path: build-core-linux
-          merge-multiple: true
-
-      - name: Check the Linux cores
-        run: | # cmake leaves out a missing core without a word, and Linux hosts would then get none
-          for arch in x86_64 aarch64; do test -s "build-core-linux/imcode-core-$arch"; done
-          chmod 755 build-core-linux/imcode-core-*
-
-      - name: vcpkg cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/vcpkg/archives
-          key: vcpkg-arm64-osx-${{ hashFiles('vcpkg.json') }}
-
-      - name: Signing keychain
-        if: env.SIGNED == 'true'
-        env:
-          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
-          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
-        run: |
-          keychain="$RUNNER_TEMP/signing.keychain-db"
-          password=$(openssl rand -hex 16)
-          echo "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security create-keychain -p "$password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          security import "$RUNNER_TEMP/cert.p12" -P "$CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
-          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" >/dev/null
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          rm "$RUNNER_TEMP/cert.p12"
-          echo "$NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/notary.p8"
-          identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)
-          echo "IMSHELL_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
-
-      - name: Build, sign, notarize
-        env:
-          NOTARY_FILE: ${{ runner.temp }}/notary.p8
-          IMSHELL_NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
-          IMSHELL_NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
-        run: |
-          export VCPKG_BINARY_SOURCES="clear;files,$HOME/.cache/vcpkg/archives,readwrite"
-          mkdir -p "$HOME/.cache/vcpkg/archives"
-          version=""
-          case "$GITHUB_REF" in refs/tags/v*) version="-DIMCODE_VERSION=${GITHUB_REF_NAME#v}" ;; esac
-          cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
-            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
-            -DVCPKG_TARGET_TRIPLET=arm64-osx-release -DVCPKG_OVERLAY_TRIPLETS=cmake/triplets \
-            -DIMCODE_UPDATER=ON -DIMCODE_APPCAST_URL="${{ vars.IMCODE_APPCAST_URL }}" \
-            -DIMCODE_UPDATE_KEY="${{ vars.IMCODE_UPDATE_KEY }}" $version
-          if [ "$SIGNED" = true ]; then
-            export IMSHELL_NOTARY_KEY="$NOTARY_FILE"
-            cmake --build build-release -j 4 --target imcode-app
-            spctl -a -vv build-release/ImCode.app
-          else
-            cmake --build build-release -j 4 --target imcode-core
-          fi
-          cp build-release/imcode-core build-release/imcode-core-macos-arm64 # the core alone, ad hoc signed: another app signs it as its own
-
-      - name: Clean up
-        if: always()
-        run: |
-          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
-          rm -f "$RUNNER_TEMP/notary.p8"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: imcode-macos-arm64
-          path: |
-            build-release/imcode-macos-arm64.zip
-            build-release/imcode-core-macos-arm64
 
   # ubuntu 22.04: the AppImage runs where glibc is 2.35 or newer
   linux:
@@ -312,9 +223,9 @@ jobs:
 
   # one draft release with every download: published by hand after a look
   release:
-    # macOS joins when its job passes (it needs the signing secrets: docs/release.md); Linux and Windows must
+    # Linux and Windows must pass
     if: startsWith(github.ref, 'refs/tags/') && !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success'
-    needs: [macos, linux, windows]
+    needs: [linux, windows]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
