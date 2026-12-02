@@ -1,4 +1,4 @@
-// the Core around real Threads, in process, against acp-cpp's echo agent: a client mirrors a turn
+// the Core around real Threads, in process, against acpp's echo agent: a client mirrors a turn
 // from events, another resumes, a repeated request acts once, a stale answer is refused
 #include "../src/core.hpp"
 #include "../src/core_client.hpp"

@@ -77,7 +77,7 @@ if(IMCODE_BUILD_TESTS)
     set(ACP_BUILD_EXAMPLES ON CACHE BOOL "" FORCE) # the echo agent
     set(ACP_HOST_BUILD_TESTS ON CACHE BOOL "" FORCE)
 endif()
-add_subdirectory(external/acp-cpp)
+add_subdirectory(external/acpp)
 add_subdirectory(external/acp-host)
 if(IOS) # no SecTrustCopyAnchorCertificates on ios
     target_compile_definitions(acp_host PRIVATE CPPHTTPLIB_DISABLE_MACOSX_AUTOMATIC_ROOT_CERTIFICATES)

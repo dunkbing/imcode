@@ -1,5 +1,5 @@
 // a client drops while a turn runs, and a new one finds the turn still going: a real detached imcode-core in a scratch
-// folder (started with --start, the way a remote host starts it) against acp-cpp's echo agent.
+// folder (started with --start, the way a remote host starts it) against acpp's echo agent.
 // usage: imcode-core-drop-check <imcode-core> <acp-echo-agent> <scratch folder>
 #include "../src/core_client.hpp"
 #include "../src/core_link.hpp"

@@ -1,4 +1,4 @@
-// a Thread against acp-cpp's echo agent, without a window: one turn fills the transcript
+// a Thread against acpp's echo agent, without a window: one turn fills the transcript
 #include "../src/store.hpp"
 #include <chrono>
 #include <cstdio>

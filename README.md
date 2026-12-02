@@ -1,6 +1,6 @@
 # ImCode
 
-Run coding agents (Claude Code, Codex, Gemini, any [ACP](https://agentclientprotocol.com) agent) on this machine or on another one over ssh, several at once. Written in C++ with [imshell](https://github.com/dunkbing/imshell) (Dear ImGui) and [acp-cpp](https://github.com/dunkbing/acp-cpp). See the [roadmap](docs/roadmap.md).
+Run coding agents (Claude Code, Codex, Gemini, any [ACP](https://agentclientprotocol.com) agent) on this machine or on another one over ssh, several at once. Written in C++ with [imshell](https://github.com/dunkbing/imshell) (Dear ImGui) and [acpp](https://github.com/dunkbing/acpp). See the [roadmap](docs/roadmap.md).
 
 ## Build
 

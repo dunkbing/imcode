@@ -1,6 +1,6 @@
-[submodule "external/acp-cpp"]
-	path = external/acp-cpp
-	url = https://github.com/dunkbing/acp-cpp
+[submodule "external/acpp"]
+	path = external/acpp
+	url = https://github.com/dunkbing/acpp
 [submodule "external/IconFontCppHeaders"]
 	path = external/IconFontCppHeaders
 	url = https://github.com/juliettef/IconFontCppHeaders
