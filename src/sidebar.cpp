@@ -438,7 +438,7 @@ void App::sidebar() {
             if (!host.empty()) { // the link state in a fixed slot at the right
                 ImDrawList* draw = ImGui::GetWindowDrawList();
                 if (link.state == "connecting") {
-                    imshell::SpinnerOverlay(draw, machine.second, 4, 1.5f, ImGui::GetColorU32(colors.overlay1));
+                    imshell::SpinnerOverlay(draw, machine.second, 4, 1, ImGui::GetColorU32(colors.overlay1));
                     imshell::requestFrames(std::chrono::milliseconds(100));
                 } else {
                     draw->AddCircleFilled(machine.second, 4, ImGui::GetColorU32(link.state == "connected" ? colors.green : link.state == "failed" ? colors.red : colors.surface2));
@@ -483,7 +483,7 @@ void App::sidebar() {
                         connectMachine(host, "reconnect");
                     }
                 } else {
-                    imshell::SpinnerOverlay(ImGui::GetWindowDrawList(), ImVec2(ImGui::GetCursorScreenPos().x + 6, ImGui::GetCursorScreenPos().y + line * 0.5f + 2), 4, 1.5f,
+                    imshell::SpinnerOverlay(ImGui::GetWindowDrawList(), ImVec2(ImGui::GetCursorScreenPos().x + 6, ImGui::GetCursorScreenPos().y + line * 0.5f + 2), 4, 1,
                                             ImGui::GetColorU32(colors.overlay1));
                     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 20);
                     ImGui::TextColored(colors.overlay1, "Connecting...");
@@ -607,7 +607,7 @@ void App::sidebar() {
         const float start = machineMin.x + (max.x - machineMin.x - ImGui::CalcTextSize(machineLabel.c_str()).x) * 0.5f;
         const ImVec2 mid(std::floor(start + ImGui::CalcTextSize(machineBase.c_str()).x + 7 + 4), std::floor((machineMin.y + max.y) * 0.5f));
         if (machineLink.state == "connecting" || pickOp.isRunning()) {
-            imshell::SpinnerOverlay(ImGui::GetWindowDrawList(), mid, 4, 1.5f, ImGui::GetColorU32(colors.overlay1));
+            imshell::SpinnerOverlay(ImGui::GetWindowDrawList(), mid, 4, 1, ImGui::GetColorU32(colors.overlay1));
             imshell::requestFrames(std::chrono::milliseconds(100));
         } else {
             ImGui::GetWindowDrawList()->AddCircleFilled(mid, 4, ImGui::GetColorU32(machineLink.state == "connected" ? colors.green : machineLink.state == "failed" ? colors.red : colors.surface2));
@@ -662,7 +662,7 @@ void App::sidebar() {
                 const ImVec2 mid(screen.x + width - 38, screen.y + (line + 12) * 0.5f);
                 ImDrawList* draw = ImGui::GetWindowDrawList();
                 if (link.state == "connecting") {
-                    imshell::SpinnerOverlay(draw, mid, 4, 1.5f, ImGui::GetColorU32(colors.overlay1));
+                    imshell::SpinnerOverlay(draw, mid, 4, 1, ImGui::GetColorU32(colors.overlay1));
                     imshell::requestFrames(std::chrono::milliseconds(100));
                 } else {
                     draw->AddCircleFilled(mid, 4, ImGui::GetColorU32(link.state == "connected" ? colors.green : link.state == "failed" ? colors.red : colors.surface2));
