@@ -338,27 +338,29 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
         ImGui::PopStyleColor();
         break;
     case Item::Kind::Tool: {
-        // the title wraps in the column: an arrow (when there is output to open), the title, its
-        // status and a button to open its file beside the first line
-        const char* status = it.toolStatus.empty()            ? "pending"
-                             : it.toolStatus == "in_progress" ? "running"
-                                                              : it.toolStatus.c_str();
-        const ui::Tone tone = it.toolStatus == "failed"      ? ui::Tone::Danger
-                              : it.toolStatus == "completed" ? ui::Tone::Success
-                                                             : ui::Tone::Info;
+        // one line per call: its kind's icon, the kind, what it ran (cut to fit), the status at the right; it opens to the command and its output
         const std::string title = it.toolTitle.empty() ? "Tool" : it.toolTitle;
-        const bool canOpen = !it.toolOutput.empty();
+        const size_t space = title.find(' ');
+        const std::string kind = title.substr(0, space);
+        const std::string subject = space == std::string::npos ? std::string() : title.substr(space + 1);
+        const bool bash = kind == "Bash";
+        const char* glyph = bash                                                        ? icon::terminal()
+                            : kind == "Read"                                            ? icon::doc_text()
+                            : kind == "Edit" || kind == "Write" || kind == "MultiEdit"  ? icon::pencil()
+                            : kind == "Skill"                                           ? icon::sparkles()
+                            : kind == "Grep" || kind == "Glob" || kind == "Search"      ? icon::magnifying_glass()
+                            : kind == "WebFetch" || kind == "WebSearch"                 ? icon::globe()
+                                                                                        : icon::gear();
+        const bool running = it.toolStatus.empty() || it.toolStatus == "in_progress" || it.toolStatus == "pending";
+        const bool failed = it.toolStatus == "failed";
+        const bool canOpen = !it.toolOutput.empty() || (bash && !subject.empty());
         const ImGuiID openId = ImGui::GetID("tool-open");
         bool open = ImGui::GetStateStorage()->GetBool(openId, false);
         const float line = ImGui::GetTextLineHeight();
-        const float pad = 7, arrow = 22;
-        const float badgeWidth = ImGui::CalcTextSize(status).x + 2 * imshell::Theme::Spacing::S + 8;
-        const float buttonWidth = it.toolPath.empty() ? 0 : ImGui::GetFrameHeight() + 4;
-        const float wrap = std::max(80.0f, ImGui::GetContentRegionAvail().x - arrow - badgeWidth - buttonWidth - 16);
-        const ImVec2 textSize = ImGui::CalcTextSize(title.c_str(), nullptr, false, wrap);
+        const float rowHeight = line + 12, indent = 30;
+        const float avail = ImGui::GetContentRegionAvail().x;
         const ImVec2 top = ImGui::GetCursorScreenPos();
-        const float rowHeight = textSize.y + 2 * pad;
-        if (ImGui::InvisibleButton("tool", ImVec2(arrow + textSize.x + 6, rowHeight)) && canOpen) {
+        if (ImGui::InvisibleButton("tool", ImVec2(avail, rowHeight)) && canOpen) {
             open = !open;
             ImGui::GetStateStorage()->SetBool(openId, open);
             imshell::requestFrames(); // an auto-sized card settles a frame late: draw that one too
@@ -368,22 +370,34 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
             draw->AddRectFilled(top, ImGui::GetItemRectMax(), ImGui::GetColorU32(colors.surface0), Round::Row);
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         }
-        if (canOpen) {
-            ImGui::RenderArrow(draw, ImVec2(top.x + 6, top.y + pad + line * 0.5f - ImGui::GetFontSize() * 0.35f), // centred on the first line
-                               ImGui::GetColorU32(colors.overlay1), open ? ImGuiDir_Down : ImGuiDir_Right, 0.7f);
+        const float textY = top.y + (rowHeight - line) * 0.5f;
+        const float slot = 26 + (it.toolPath.empty() ? 0 : ImGui::GetFrameHeight()); // the right side: the file button, the status
+        draw->AddText(ImVec2(top.x + 6, textY), ImGui::GetColorU32(failed ? colors.red : colors.overlay1), glyph);
+        draw->AddText(ImVec2(top.x + indent, textY), ImGui::GetColorU32(colors.text), kind.c_str());
+        if (!subject.empty()) {
+            const float x = top.x + indent + ImGui::CalcTextSize(kind.c_str()).x + 8, room = avail - (x - top.x) - slot;
+            std::string shown = subject;
+            if (ImGui::CalcTextSize(shown.c_str()).x > room) { // cut to whole characters, with dots
+                while (shown.size() > 1 && ImGui::CalcTextSize((shown + "...").c_str()).x > room) {
+                    size_t start = shown.size() - 1; // where the last character begins
+                    while (start > 0 && (static_cast<unsigned char>(shown[start]) & 0xC0) == 0x80) {
+                        --start;
+                    }
+                    shown.resize(start);
+                }
+                shown += "...";
+            }
+            draw->AddText(ImVec2(x, textY), ImGui::GetColorU32(colors.subtext0), shown.c_str());
         }
-        draw->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(top.x + arrow, top.y + pad), ImGui::GetColorU32(colors.text),
-                      title.c_str(), nullptr, wrap);
-        // the badge and the button: right after a one-line title; at the column's right, level
-        // with the first line, when it wraps
-        const bool wrapped = textSize.y > line * 1.5f;
-        const float afterTitle = top.x + arrow + (wrapped ? wrap : textSize.x) + 10;
-        const float badgeHeight = line + imshell::Theme::Spacing::XS * 2;
-        ImGui::SetCursorScreenPos(ImVec2(afterTitle, top.y + pad + (line - badgeHeight) * 0.5f));
-        ui::Badge(status, tone);
+        const ImVec2 mark(top.x + avail - 14, top.y + rowHeight * 0.5f);
+        if (running) {
+            imshell::SpinnerOverlay(draw, mark, 5, 1.5f, ImGui::GetColorU32(colors.overlay1));
+            imshell::requestFrames(std::chrono::milliseconds(100));
+        } else if (failed) {
+            draw->AddText(ImVec2(mark.x - ImGui::CalcTextSize(icon::xmark()).x * 0.5f, textY), ImGui::GetColorU32(colors.red), icon::xmark());
+        }
         if (!it.toolPath.empty()) {
-            ImGui::SameLine();
-            ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, top.y + pad)); // a small button is a line tall
+            ImGui::SetCursorScreenPos(ImVec2(top.x + avail - slot + 2, top.y + (rowHeight - ImGui::GetFrameHeight()) * 0.5f));
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
             ImGui::PushStyleColor(ImGuiCol_Text, colors.overlay1);
             ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
@@ -398,15 +412,32 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
         }
         ImGui::SetCursorScreenPos(ImVec2(top.x, top.y + rowHeight));
         ImGui::Dummy(ImVec2(0, 0));
-        if (open) {
-            // an edit shows as its diff; the text only says "diff: <path>" then
-            if (!it.toolOutput.empty() && it.changes.empty()) {
-                ImGui::Indent(arrow);
-                ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
-                ImGui::TextWrapped("%s", it.toolOutput.c_str());
-                ImGui::PopStyleColor();
-                ImGui::Unindent(arrow);
+        if (open && it.changes.empty()) { // an edit shows as its diff instead
+            // the command, then what it printed, each in a rounded box under the text
+            const auto box = [&](const char* id, const std::string& text, float maxHeight) {
+                const float width = ImGui::GetContentRegionAvail().x - indent;
+                const float wanted = ImGui::CalcTextSize(text.c_str(), nullptr, false, width - 24).y + 20;
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent);
+                ImGui::PushStyleColor(ImGuiCol_ChildBg, colors.mantle);
+                ImGui::PushStyleColor(ImGuiCol_Border, colors.surface0);
+                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, Round::Panel);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12, 10));
+                if (ImGui::BeginChild(id, ImVec2(width, std::min(wanted, maxHeight)), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding)) {
+                    ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
+                    ImGui::TextWrapped("%s", text.c_str());
+                    ImGui::PopStyleColor();
+                }
+                ImGui::EndChild();
+                ImGui::PopStyleVar(2);
+                ImGui::PopStyleColor(2);
+            };
+            if (bash && !subject.empty()) {
+                box("##cmd", "$ " + subject, 200);
             }
+            if (!it.toolOutput.empty()) {
+                box("##out", it.toolOutput, 260);
+            }
+            ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
         }
         for (size_t c = 0; c < it.changes.size(); ++c) {
             const Item::Change& change = it.changes[c];

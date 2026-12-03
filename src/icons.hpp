@@ -57,6 +57,10 @@ namespace icon {
     inline const char* arrow_right() { return imshell::Icon("arrow.right", ICON_FA_ARROW_RIGHT); }
     inline const char* arrow_down() { return imshell::Icon("arrow.down", ICON_FA_ARROW_DOWN); }
     inline const char* align_left() { return imshell::Icon("text.alignleft", ICON_FA_ALIGN_LEFT); }
+    inline const char* doc_text() { return imshell::Icon("doc.text", ICON_FA_FILE_LINES); }
+    inline const char* pencil() { return imshell::Icon("pencil", ICON_FA_PEN); }
+    inline const char* sparkles() { return imshell::Icon("sparkles", ICON_FA_WAND_SPARKLES); }
+    inline const char* globe() { return imshell::Icon("globe", ICON_FA_GLOBE); }
 
     // a glyph and its text, as one label
     inline std::string label(const char* glyph, const std::string& text) { return std::string(glyph) + text; }

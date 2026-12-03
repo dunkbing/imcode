@@ -1,0 +1,4 @@
+# tool calls are one line each (icon, kind, what it ran); a click opens the command and its output
+DEV="new;demo"
+INPUT="50 wheel 700 300 20;70 click 700 297"
+FRAMES=100
