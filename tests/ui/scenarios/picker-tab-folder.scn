@@ -1,0 +1,5 @@
+# tab on a folder in the @ picker takes it, adds a space and closes the list
+DEV="new"
+FILES="sub/x.txt"
+INPUT="20 click 700 360;25 type @./su;60 key tab"
+FRAMES=100

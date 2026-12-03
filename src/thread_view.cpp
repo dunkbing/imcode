@@ -806,7 +806,7 @@ void App::composer(Thread& t, float width) {
         const std::string mention = fileMode ? text.substr(mentionAt) : std::string();
         const bool pathMode = fileMode && (mention.starts_with("/") || mention == "~" || mention.starts_with("~/") || mention.starts_with("./") || mention.starts_with("../"));
         struct Row {
-            std::string label, detail, insert, attach, pick; // attach: a local file that goes with the message; pick: the file taken, for the ranking
+            std::string label, detail, insert, attach, pick, whole; // attach: a local file that goes with the message; pick: the file taken, for the ranking // whole: what tab inserts for a folder: the finished mention and a space
         };
         std::vector<Row> rows;
         auto matches = [](const std::string& hay, const std::string& needle) {
@@ -899,7 +899,7 @@ void App::composer(Thread& t, float width) {
                     break;
                 }
                 if (entry->second) { // a folder: the mention goes on into it
-                    rows.push_back({entry->first + "/", typedDir, text.substr(0, mentionAt) + typedDir + entry->first + "/", {}});
+                    rows.push_back({entry->first + "/", typedDir, text.substr(0, mentionAt) + typedDir + entry->first + "/", {}, {}, text.substr(0, at) + mentionOf(t.agentId, typedDir + entry->first + "/") + " "});
                 } else {
                     const std::string joined = typedDir + entry->first;
                     rows.push_back({entry->first, typedDir,
@@ -986,7 +986,8 @@ void App::composer(Thread& t, float width) {
             picker.selected = std::clamp(picker.selected + (ImGui::IsKeyPressed(ImGuiKey_DownArrow) ? 1 : 0) -
                                              (ImGui::IsKeyPressed(ImGuiKey_UpArrow) ? 1 : 0),
                                          0, static_cast<int>(rows.size()) - 1);
-            int accept = send ? picker.selected : -1; // enter takes the row, it does not send
+            const bool tab = ImGui::IsKeyPressed(ImGuiKey_Tab) && !ImGui::GetIO().KeyShift; // tab takes the row too, and adds a space after it
+            int accept = send ? picker.selected : tab ? picker.selected : -1; // enter takes the row, it does not send
             send = false;
             if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
                 picker.dismissed = text;
@@ -1030,7 +1031,12 @@ void App::composer(Thread& t, float width) {
                 if (!rows[accept].pick.empty()) {
                     recordPick(t.host + "\n" + t.cwd, rows[accept].pick);
                 }
-                picker.replace = rows[accept].insert;
+                picker.replace = tab && !rows[accept].whole.empty() ? rows[accept].whole : rows[accept].insert;
+                // tab leaves a space after it, unless the row goes on into a folder or is only a placeholder
+                if (tab && accept == picker.selected && *picker.replace != text && !picker.replace->empty() &&
+                    !picker.replace->ends_with(' ') && !picker.replace->ends_with('/')) {
+                    *picker.replace += ' ';
+                }
                 picker.selected = 0;
                 focusInput = true; // a click on a row took the keyboard
             }
@@ -1214,8 +1220,9 @@ void App::composer(Thread& t, float width) {
         if (model) {
             choices(t, *model, filter);
         } else {
-            ImGui::TextColored(colors.overlay1, "%s",
-                               t.starting() ? "Loading models..." : "This agent offers no models");
+            ImGui::PushStyleColor(ImGuiCol_Text, colors.overlay1);
+            ImGui::TextWrapped("%s", t.starting() ? "Loading models..." : "This agent offers no models");
+            ImGui::PopStyleColor();
         }
         ImGui::EndChild();
         ImGui::SameLine();
