@@ -204,6 +204,11 @@ int main() {
     const auto tail = History::parse("claude-code", std::string(R"(sistant","content":"x"}})") + "\n" +
                                                         R"({"type":"user","message":{"role":"user","content":"after the cut"}})");
     ok = ok && tail.size() == 1 && tail[0].text == "after the cut";
+    // a tool call's result in the same read lands on its call, as a string or as text parts
+    const auto withOutput = History::parse(
+        "claude-code", std::string(R"({"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}})") + "\n" +
+                          R"({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"a.txt\nb.txt"}]}]}})");
+    ok = ok && withOutput.size() == 1 && withOutput[0].text == "Bash ls" && withOutput[0].output == "a.txt\nb.txt";
     if (!ok) {
         std::printf("FAILED: transcripts (%zu entries) claude path '%s' codex path '%s'\n", entries.size(), path.c_str(),
                     codexPath.c_str());

@@ -201,6 +201,12 @@ namespace History {
         const auto shown = [](const std::string& text) { // injected context starts with a tag or a heading
             return !text.empty() && text.front() != '<' && !text.starts_with("# AGENTS.md");
         };
+        std::map<std::string, size_t> calls; // tool call id -> its entry here: its result may follow in this chunk
+        const auto result = [&](const std::string& id, const std::string& text) {
+            if (const auto found = calls.find(id); found != calls.end() && !text.empty()) {
+                out[found->second].output = text.size() > 20000 ? text.substr(0, 20000) + "\n..." : text;
+            }
+        };
         for (size_t at = 0; at < chunk.size();) {
             size_t stop = chunk.find('\n', at);
             if (stop == std::string::npos) {
@@ -226,6 +232,8 @@ namespace History {
                     } else if (role == "assistant" && !text.empty()) {
                         out.push_back({Entry::Kind::Assistant, text});
                     }
+                } else if (kind == "function_call_output" || kind == "custom_tool_call_output") {
+                    result(p.value("call_id", ""), p.contains("output") && p["output"].is_string() ? p["output"].get<std::string>() : "");
                 } else if (kind == "function_call" || kind == "custom_tool_call" || kind == "local_shell_call") {
                     std::string title = p.value("name", "tool");
                     const std::string args = p.contains("arguments") && p["arguments"].is_string() ? p["arguments"].get<std::string>()
@@ -234,6 +242,7 @@ namespace History {
                     if (!args.empty()) {
                         title += " " + cut(args.substr(0, args.find('\n')), 120);
                     }
+                    calls[p.value("call_id", "")] = out.size();
                     out.push_back({Entry::Kind::Tool, title});
                 }
             } else if (agentId == "claude-code" && (type == "user" || type == "assistant") &&
@@ -259,6 +268,17 @@ namespace History {
                         } else if (shown(text)) {
                             out.push_back({Entry::Kind::User, text});
                         }
+                    } else if (kind == "tool_result") {
+                        std::string text;
+                        const json body = block.value("content", json());
+                        if (body.is_string()) {
+                            text = body.get<std::string>();
+                        } else {
+                            for (const auto& part : body.is_array() ? body : json::array()) {
+                                text += part.value("text", "");
+                            }
+                        }
+                        result(block.value("tool_use_id", ""), text);
                     } else if (kind == "tool_use") {
                         std::string title = block.value("name", "tool");
                         const json input = block.value("input", json::object());
@@ -269,6 +289,7 @@ namespace History {
                                 break;
                             }
                         }
+                        calls[block.value("id", "")] = out.size();
                         out.push_back({Entry::Kind::Tool, title});
                     }
                 }

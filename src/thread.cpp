@@ -352,6 +352,7 @@ void Thread::showTail(const std::string& text, bool older) {
                                                                  : Item::Kind::Tool,
              .text = e.kind == History::Entry::Kind::Tool ? "" : e.text,
              .toolTitle = e.kind == History::Entry::Kind::Tool ? e.text : "",
+             .toolOutput = e.output,
              .toolStatus = "completed"});
     }
     tailItems_ = items.size();
@@ -878,6 +879,7 @@ void Thread::follow() {
                                                                      : Item::Kind::Tool,
                  .text = e.kind == History::Entry::Kind::Tool ? "" : e.text,
                  .toolTitle = e.kind == History::Entry::Kind::Tool ? e.text : "",
+             .toolOutput = e.output,
                  .toolStatus = "completed"});
         }
         read.note(std::format("entries={} bytes={}", entries, watchOffset_ - before));

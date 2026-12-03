@@ -32,6 +32,7 @@ namespace History {
         enum class Kind { User, Assistant, Tool };
         Kind kind;
         std::string text; // a message's text, or a tool call's title
+        std::string output; // a tool call's result when it came with it (cut), for the open call
     };
     // the session's transcript file on this machine; empty when there is none
     std::string transcript(const std::string& agentId, const std::string& cwd, const std::string& sessionId);
