@@ -101,9 +101,13 @@ namespace {
                                     {"changes", {{{"operation", "modify"}, {"path", "/w/a.txt"}}}},
                                     {"patch", {{"format", "git_patch"}, {"text", "diff --git /w/a.txt /w/a.txt\n--- /w/a.txt\n+++ /w/a.txt\n@@ -1,2 +1,2 @@\n keep\n-x\n+y\n"}}}}}}});
                 send({{"sessionUpdate", "terminal_output_chunk"}, {"terminalId", "term1"}, {"data", "b3V0DQo="}}); // "out\r\n"
+                send({{"sessionUpdate", "terminal_update"}, {"terminalId", "term1"}, {"output", {{"data", "Z28K"}}}}); // "go\n"
                 // content sent whole again: only the new part is output
                 send({{"sessionUpdate", "tool_call_update"}, {"toolCallId", "t1"}, {"status", "completed"},
                       {"content", {{{"type", "content"}, {"content", {{"type", "text"}, {"text", "abcd"}}}}}}});
+                // content that does not extend what was sent replaces it
+                send({{"sessionUpdate", "tool_call_update"}, {"toolCallId", "t1"},
+                      {"content", {{{"type", "content"}, {"content", {{"type", "text"}, {"text", "done"}}}}}}});
                 // a permission with a command subject, answered by the app
                 v2::RequestPermissionRequest ask;
                 ask.sessionId = "s1";
@@ -193,7 +197,7 @@ namespace {
                 rig.client.respondPermission(withdrawnId, "allow"); // no-op: answered cancelled already
             }
         });
-        std::string reply, toolOut;
+        std::string reply, toolOut, replaced;
         int toolCalls = 0, permissions = 0, userEchoes = 0, withdrawnInfo = 0;
         std::vector<AcpToolCall::Diff> diffs;
         for (const auto& ev : all) {
@@ -210,7 +214,7 @@ namespace {
                 break;
             case AcpEvent::Type::ToolCallUpdate:
                 CHECK(ev.tool.id == "t1");
-                toolOut += ev.tool.output;
+                (ev.tool.replaceOutput ? replaced : toolOut) += ev.tool.output;
                 if (!ev.tool.diffs.empty()) {
                     diffs = ev.tool.diffs;
                 }
@@ -232,7 +236,8 @@ namespace {
         CHECK(reply == "Hello");     // two chunks, then the same message whole: once
         CHECK(userEchoes == 0);      // the inserted prompt is not shown twice
         CHECK(toolCalls == 1);       // created by its first update
-        CHECK(toolOut == "about\ncd"); // content, terminal output, then only the new part of the resend
+        CHECK(toolOut == "about\ngo\ncd"); // content, terminal output (both kinds), then only the new part of the resend
+        CHECK(replaced == "done");
         CHECK(diffs.size() == 1 && diffs[0].path == "/w/a.txt" && diffs[0].oldText == "keep\nx\n" && diffs[0].newText == "keep\ny\n");
         CHECK(permissions == 2 && withdrawnInfo == 1);
         CHECK(rig.agent.lastPermissionOutcome["outcome"]["optionId"] == "allow");

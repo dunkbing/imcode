@@ -33,6 +33,7 @@ struct AcpToolCall {
     };
     std::vector<Diff> diffs;
     std::vector<std::string> paths; // the files the call is about, as the agent names them
+    bool replaceOutput = false; // output is the whole text, replacing what came before (else it adds to it)
 };
 using AcpPlanEntry = acp::PlanEntry;
 using AcpPermissionOption = acp::PermissionOption;

@@ -49,6 +49,48 @@ namespace {
         return acp::configOptionsFromJson(v1Names(result.is_object() ? result.value("configOptions", nlohmann::json::array()) : result));
     }
 
+    // a tool call's text as it stands after an update: a command's output in _meta (terminal_output
+    // whole, terminal_output_delta added to what came before; agents use them for a client on v2 or
+    // with the terminal extension), else the content, else rawOutput when it is text
+    std::string toolText(const nlohmann::json& meta, std::string contentText,
+                         const nlohmann::json& rawOutput, const std::string& before) {
+        if (meta.is_object()) {
+            if (const auto it = meta.find("terminal_output"); it != meta.end() && it->is_string()) {
+                return it->get<std::string>();
+            }
+            if (const auto it = meta.find("terminal_output_delta"); it != meta.end() && it->is_string()) {
+                return before + it->get<std::string>();
+            }
+        }
+        if (contentText.ends_with('\n')) {
+            contentText.pop_back(); // its item separator: a growing item must still extend what was sent
+        }
+        if (!contentText.empty()) {
+            return contentText;
+        }
+        if (rawOutput.is_string()) {
+            return rawOutput.get<std::string>();
+        }
+        std::string text;
+        for (const auto& block : rawOutput.is_array() ? rawOutput : nlohmann::json::array()) {
+            text += acp::contentBlockText(block);
+        }
+        // shortcut: no text at all leaves the output as it was (a bare terminal item must not wipe
+        // it), so an agent that empties a call's content on purpose still shows the old text
+        return text.empty() ? before : text;
+    }
+    // what the event carries for a call whose text is now `text`: the new end when it extends what was
+    // sent, else the whole text, replacing it (an update's content replaces the earlier content)
+    void setToolText(AcpToolCall& tool, std::string& sent, std::string text) {
+        if (text.starts_with(sent)) {
+            tool.output = text.substr(sent.size());
+        } else {
+            tool.output = text;
+            tool.replaceOutput = true;
+        }
+        sent = std::move(text);
+    }
+
     // terminal_output_chunk data. \r dropped: agents run commands on a pty (CRLF)
     std::string fromBase64(const std::string& in) {
         static const std::string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -796,8 +838,14 @@ void AcpClient::sessionUpdate(const acp::SessionNotification& n) {
     case K::ToolCall:
     case K::ToolCallUpdate:
         ev.type = u.kind == K::ToolCall ? AcpEvent::Type::ToolCall : AcpEvent::Type::ToolCallUpdate;
-        ev.tool = {u.toolCall.id, u.toolCall.title, u.toolCall.kind, u.toolCall.status,
-                   u.toolCall.contentText(), {}, {}};
+        ev.tool.id = u.toolCall.id;
+        ev.tool.title = u.toolCall.title;
+        ev.tool.kind = u.toolCall.kind;
+        ev.tool.status = u.toolCall.status;
+        {
+            std::string& sent = toolText_[u.toolCall.id];
+            setToolText(ev.tool, sent, toolText(u.toolCall.meta, u.toolCall.contentText(), u.toolCall.rawOutput, sent));
+        }
         for (const auto& location : u.toolCall.locationList()) {
             ev.tool.paths.push_back(location.path);
         }
@@ -953,13 +1001,9 @@ void AcpClient::sessionUpdate(const acp::v2::SessionNotification& n) {
             ev.tool.title = str(c.title);
             ev.tool.kind = str(c.kind);
             ev.tool.status = str(c.status);
+            setToolText(ev.tool, sent, toolText(c.meta.value_or(json()), c.content ? c.contentText() : std::string(),
+                                                c.rawOutput.value_or(json()), sent));
             if (c.content) {
-                std::string text = c.contentText();
-                if (text.ends_with('\n')) {
-                    text.pop_back(); // its item separator: a growing item must still extend what was sent
-                }
-                ev.tool.output = text.starts_with(sent) ? text.substr(sent.size()) : std::string();
-                sent = text;
                 for (const auto& item : c.content->is_array() ? *c.content : json::array()) {
                     if (item.is_object() && item.value("type", "") == "terminal" && item.contains("terminalId")) {
                         terminalTool_[item.value("terminalId", "")] = id; // its output comes as terminal_output_chunk
@@ -986,17 +1030,24 @@ void AcpClient::sessionUpdate(const acp::v2::SessionNotification& n) {
         }
         break;
     }
+    case K::TerminalUpdate:
     case K::TerminalOutputChunk: {
-        // a command's output, shown under the tool call that runs it.
+        // a command's output, shown under the tool call that runs it: base64 in terminal_output_chunk's
+        // data or terminal_update's output.data (claude-agent-acp names the terminal after the call).
         // shortcut: output for a terminal no tool call has named yet (and whose id is not a call's) is dropped
         const auto owner = terminalTool_.find(u.terminalId);
         const std::string id = owner != terminalTool_.end() ? owner->second : u.terminalId;
         if (!toolText_.contains(id)) {
             return;
         }
+        std::string data = u.data;
+        if (u.kind == K::TerminalUpdate) {
+            const json output = u.raw.is_object() ? u.raw.value("output", json()) : json();
+            data = output.is_object() ? output.value("data", "") : "";
+        }
         ev.type = T::ToolCallUpdate;
         ev.tool.id = id;
-        ev.tool.output = fromBase64(u.data);
+        ev.tool.output = fromBase64(data);
         if (ev.tool.output.empty()) {
             return;
         }

@@ -88,7 +88,7 @@ int main(int argc, char** argv) {
         for (const auto& ev : client.drainEvents()) {
             std::string detail = ev.text;
             if (ev.type == AcpEvent::Type::ToolCall || ev.type == AcpEvent::Type::ToolCallUpdate) {
-                detail = ev.tool.id + " [" + ev.tool.status + "] " + ev.tool.title + " out=" + oneLine(ev.tool.output, 60);
+                detail = ev.tool.id + " [" + ev.tool.status + "] " + ev.tool.title + (ev.tool.replaceOutput ? " out:=" : " out=") + oneLine(ev.tool.output, 60);
                 for (const auto& d : ev.tool.diffs) {
                     detail += " diff:" + d.path + " -" + std::to_string(d.oldText.size()) + "/+" + std::to_string(d.newText.size());
                 }

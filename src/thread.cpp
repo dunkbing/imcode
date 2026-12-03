@@ -1096,7 +1096,11 @@ void Thread::poll() {
             if (!ev.tool.status.empty()) {
                 item->toolStatus = ev.tool.status;
             }
-            item->toolOutput += ev.tool.output;
+            if (ev.tool.replaceOutput) {
+                item->toolOutput = ev.tool.output;
+            } else {
+                item->toolOutput += ev.tool.output;
+            }
             if (!ev.tool.paths.empty()) {
                 const std::string path = underProject(ev.tool.paths.front());
                 item->toolPath = path.starts_with("/") ? "" : path; // the viewer shows the project
