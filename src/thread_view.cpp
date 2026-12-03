@@ -374,7 +374,7 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
         const float slot = 26 + (it.toolPath.empty() ? 0 : ImGui::GetFrameHeight()); // the right side: the file button, the status
         draw->AddText(ImVec2(top.x + 6, textY), ImGui::GetColorU32(failed ? colors.red : colors.overlay1), glyph);
         draw->AddText(ImVec2(top.x + indent, textY), ImGui::GetColorU32(colors.text), kind.c_str());
-        if (!subject.empty()) {
+        if (!subject.empty() && !(open && bash)) { // an open command is in the box below, not twice
             const float x = top.x + indent + ImGui::CalcTextSize(kind.c_str()).x + 8, room = avail - (x - top.x) - slot;
             std::string shown = subject;
             if (ImGui::CalcTextSize(shown.c_str()).x > room) { // cut to whole characters, with dots
@@ -414,28 +414,30 @@ void App::transcriptItem(Thread& t, Item& it, int index, float width) {
         ImGui::Dummy(ImVec2(0, 0));
         if (open && it.changes.empty()) { // an edit shows as its diff instead
             // the command, then what it printed, each in a rounded box under the text
-            const auto box = [&](const char* id, const std::string& text, float maxHeight) {
-                const float width = ImGui::GetContentRegionAvail().x - indent;
-                const float wanted = ImGui::CalcTextSize(text.c_str(), nullptr, false, width - 24).y + 20;
+            // one box: the command at the top, what it printed under it
+            const std::string command = bash && !subject.empty() ? "$ " + subject : std::string();
+            const float width = ImGui::GetContentRegionAvail().x - indent, inner = width - 24;
+            float wanted = 20 + 2 * ImGui::GetStyle().ItemSpacing.y + 6; // padding, the gaps between the texts, a little slack
+            wanted += command.empty() ? 0 : ImGui::CalcTextSize(command.c_str(), nullptr, false, inner).y + (it.toolOutput.empty() ? 0 : 8);
+            wanted += it.toolOutput.empty() ? 0 : ImGui::CalcTextSize(it.toolOutput.c_str(), nullptr, false, inner).y;
+            if (!command.empty() || !it.toolOutput.empty()) {
                 ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent);
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, colors.mantle);
                 ImGui::PushStyleColor(ImGuiCol_Border, colors.surface0);
                 ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, Round::Panel);
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12, 10));
-                if (ImGui::BeginChild(id, ImVec2(width, std::min(wanted, maxHeight)), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding)) {
+                if (ImGui::BeginChild("##out", ImVec2(width, std::min(wanted, 300.0f)), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding)) {
+                    if (!command.empty()) {
+                        ImGui::TextWrapped("%s", command.c_str());
+                        ImGui::Dummy(ImVec2(0, it.toolOutput.empty() ? 0 : 4));
+                    }
                     ImGui::PushStyleColor(ImGuiCol_Text, colors.subtext0);
-                    ImGui::TextWrapped("%s", text.c_str());
+                    ImGui::TextWrapped("%s", it.toolOutput.c_str());
                     ImGui::PopStyleColor();
                 }
                 ImGui::EndChild();
                 ImGui::PopStyleVar(2);
                 ImGui::PopStyleColor(2);
-            };
-            if (bash && !subject.empty()) {
-                box("##cmd", "$ " + subject, 200);
-            }
-            if (!it.toolOutput.empty()) {
-                box("##out", it.toolOutput, 260);
             }
             ImGui::Dummy(ImVec2(0, Theme::Spacing::S));
         }
