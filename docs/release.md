@@ -6,8 +6,8 @@ The core alone is attached too, for another app to ship (it downloads a pinned o
 
 ## Steps
 
-1. Tag `main` and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. Wait for the run to make the draft.
-2. On a Mac, with `main` checked out at the tag and no local edits, run `scripts/release-mac vX.Y.Z` yourself in a terminal (notarytool reads its profile from the keychain, which an unattended or locked session can't). It downloads the tag's Linux cores (checked against `SHA256SUMS`), builds `ImCode.app`, signs and notarizes it, then makes `build-release/ImCode-macos-arm64.dmg`, notarized and stapled, beside the updater's `imcode-macos-arm64.zip`.
+1. Tag `main` and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+2. On a Mac, with `main` checked out at the tag and no local edits, run `scripts/release-mac vX.Y.Z` yourself in a terminal (notarytool reads its profile from the keychain, which an unattended or locked session can't). It downloads the tag's Linux cores from its CI run as soon as those two jobs pass (no need to wait for the draft), builds `ImCode.app`, signs and notarizes it, then makes `build-release/ImCode-macos-arm64.dmg`, notarized and stapled, beside the updater's `imcode-macos-arm64.zip`.
 3. Upload both to the draft and add their lines to its `SHA256SUMS`: `gh release upload vX.Y.Z build-release/ImCode-macos-arm64.dmg build-release/imcode-macos-arm64.zip`, then download `SHA256SUMS`, append `shasum -a 256` of the two, and upload it with `--clobber`.
 4. Check the draft and publish it.
 

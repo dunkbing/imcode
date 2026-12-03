@@ -29,12 +29,16 @@ export IMSHELL_NOTARY_PROFILE=${IMSHELL_NOTARY_PROFILE:-notarytool-dearsql}
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-# the Linux cores the app puts on hosts over ssh: the tag's, from ci, checked against its SHA256SUMS
+# the Linux cores the app puts on hosts over ssh: the tag's, built by its ci run (artifacts exist once
+# those two jobs pass, long before the draft)
 if [ -n "$tag" ]; then
-    gh release download "$tag" -p 'imcode-core-linux-*' -p SHA256SUMS -D "$tmp"
-    (cd "$tmp" && grep ' imcode-core-linux-' SHA256SUMS | shasum -a 256 -c)
+    run=$(gh run list --workflow release.yml --commit "$(git rev-parse "$tag^{commit}")" --event push --limit 1 --json databaseId --jq '.[0].databaseId')
+    [ -n "$run" ] || { echo "no release run for $tag yet" >&2; exit 1; }
     mkdir -p build-core-linux
-    for a in x86_64 aarch64; do install -m755 "$tmp/imcode-core-linux-$a" "build-core-linux/imcode-core-$a"; done
+    for a in x86_64 aarch64; do
+        gh run download "$run" -n "imcode-core-linux-$a" -D "$tmp/$a" || { echo "the $a core of run $run is not built yet" >&2; exit 1; }
+        install -m755 "$tmp/$a/imcode-core-$a" "build-core-linux/imcode-core-$a"
+    done
 fi
 for a in x86_64 aarch64; do
     [ -s "build-core-linux/imcode-core-$a" ] || { echo "build-core-linux/imcode-core-$a is missing (give a tag, or scripts/build-core-linux)" >&2; exit 1; }
@@ -56,6 +60,7 @@ create-dmg --volname ImCode --volicon build-release/ImCode.app/Contents/Resource
     --window-pos 200 120 --window-size 600 400 --icon-size 100 \
     --icon ImCode.app 150 190 --hide-extension ImCode.app --app-drop-link 450 190 \
     "$dmg" build-release/ImCode.app
+codesign --sign "$IMSHELL_SIGN_IDENTITY" --timestamp "$dmg" # signed too, so spctl accepts the dmg itself, not just its ticket
 xcrun notarytool submit "$dmg" --keychain-profile "$IMSHELL_NOTARY_PROFILE" --wait
 xcrun stapler staple "$dmg"
 spctl -a -vv -t open --context context:primary-signature "$dmg"
