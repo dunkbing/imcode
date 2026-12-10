@@ -113,7 +113,7 @@ void App::sidebar() {
         const float rightGap = TARGET_OS_IPHONE ? 6.0f : Theme::Spacing::L; // the panel's gap on the left, mirrored on the right; the search field's on a phone
         const float width = ImGui::GetContentRegionAvail().x - rightGap;
         const float firstLine = tree ? 0.0f : line + 3; // the project line above the title is left out in the tree
-        if (rowButton("##thread", i == current, (tree ? line * 2 + 11 : line * 3 + 14), 0, Round::Row, rightGap)) {
+        if (rowButton("##thread", i == current, (tree ? line + 8 : line * 2 + 11), 0, Round::Row, rightGap)) {
             open = i;
         }
         if (!t.host.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
@@ -199,10 +199,16 @@ void App::sidebar() {
                 renaming = -1;
             }
         } else {
-            // the title, then the state right after it: a long title is cut so the state fits
+            // the agent's icon, then the title and the state right after it: a long title is cut so the state fits
+            const AcpAgentDef* def = AcpAgents::find(t.agentId);
+            agentIcon(t.agentId, 14);
+            if (ImGui::IsItemHovered()) {
+                tip("%s%s%s", def ? def->name.c_str() : t.agentId.c_str(), t.host.empty() ? "" : " on ", t.host.c_str());
+            }
+            ImGui::SameLine(0, 6);
             const float badgeWidth = state ? ImGui::CalcTextSize(state).x + 2 * Theme::Spacing::M + 6 : 0;
             std::string title = cut(t.title, 34);
-            const float room = width - 16 - badgeWidth - whenReserve;
+            const float room = width - 16 - 20 - badgeWidth - whenReserve;
             if (ImGui::CalcTextSize(title.c_str()).x > room) {
                 std::string head = title;
                 do {
@@ -226,65 +232,6 @@ void App::sidebar() {
                 drawWhen();
             }
         }
-        ImGui::SetCursorPos(ImVec2(at.x + 8, at.y + 4 + firstLine + (line + 3)));
-        const AcpAgentDef* def = AcpAgents::find(t.agentId);
-        ImGui::PushStyleColor(ImGuiCol_Text, colors.overlay1);
-        {
-            // a dot while this thread's agent process is running (idle ones stay up for a while)
-            const ImVec2 dot = ImGui::GetCursorScreenPos();
-            const float r = 3;
-            if (t.hasAgent()) {
-                ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(dot.x + r, dot.y + ImGui::GetTextLineHeight() * 0.5f), r,
-                                                            ImGui::GetColorU32(colors.green));
-            }
-            ImGui::Dummy(ImVec2(2 * r, ImGui::GetTextLineHeight()));
-            if (t.hasAgent() && ImGui::IsItemHovered()) {
-                tip("The agent is running on this thread");
-            }
-            ImGui::SameLine(0, 5);
-        }
-        // what does not fit before the row's right edge ends in "..."
-        const auto fit = [&](std::string text, float room) {
-            if (ImGui::CalcTextSize(text.c_str()).x <= room) {
-                return text;
-            }
-            do {
-                do {
-                    text.pop_back();
-                } while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0) == 0x80);
-            } while (!text.empty() && ImGui::CalcTextSize((text + "...").c_str()).x > room);
-            return text + "...";
-        };
-        const float rightEdge = at.x + width - 8;
-        const float hostMin = t.host.empty() ? 0 : 13 + 36; // the host keeps a few letters when the agent's name is long
-        agentIcon(t.agentId, 13);
-        ImGui::SameLine(0, 6);
-        const std::string agentName = def ? def->name : t.agentId;
-        const std::string agentShown = fit(agentName, std::max(30.0f, rightEdge - hostMin - ImGui::GetCursorPosX()));
-        ImGui::TextUnformatted(agentShown.c_str());
-        if (agentShown != agentName && ImGui::IsItemHovered()) {
-            tip("%s", agentName.c_str());
-        }
-        if (!t.host.empty()) {
-            // the host, with a dot: green while the app holds a connection to it
-            ImGui::SameLine(0, 8);
-            const ImVec2 at = ImGui::GetCursorScreenPos();
-            const float r = 3;
-            const bool live = Ssh::connected(t.host);
-            ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(at.x + r, at.y + ImGui::GetTextLineHeight() * 0.5f), r,
-                                                        ImGui::GetColorU32(live ? colors.green : colors.surface2));
-            ImGui::Dummy(ImVec2(2 * r, 0));
-            ImGui::SameLine(0, 5);
-            const std::string hostShown = fit(t.host, std::max(20.0f, rightEdge - ImGui::GetCursorPosX()));
-            ImGui::TextUnformatted(hostShown.c_str());
-            if (hostShown != t.host && ImGui::IsItemHovered()) {
-                tip("%s", t.host.c_str());
-            } else
-            if (ImGui::IsItemHovered()) {
-                tip(live ? "Connected to %s" : "Not connected to %s: opening the thread connects", t.host.c_str());
-            }
-        }
-        ImGui::PopStyleColor();
         ImGui::SetCursorPos(next);
         if (phone) { // a hairline between rows, inset like the text
             const ImVec2 p = ImGui::GetCursorScreenPos();

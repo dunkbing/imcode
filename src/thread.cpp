@@ -352,8 +352,8 @@ void Thread::showTail(const std::string& text, bool older) {
                                                                  : Item::Kind::Tool,
              .text = e.kind == History::Entry::Kind::Tool ? "" : e.text,
              .toolTitle = e.kind == History::Entry::Kind::Tool ? e.text : "",
-             .toolOutput = e.output,
-             .toolStatus = "completed"});
+             .toolStatus = "completed",
+             .toolOutput = e.output});
     }
     tailItems_ = items.size();
     keepHistory_ = true; // on screen: the agent resumes the session without replaying it
@@ -879,8 +879,8 @@ void Thread::follow() {
                                                                      : Item::Kind::Tool,
                  .text = e.kind == History::Entry::Kind::Tool ? "" : e.text,
                  .toolTitle = e.kind == History::Entry::Kind::Tool ? e.text : "",
-             .toolOutput = e.output,
-                 .toolStatus = "completed"});
+                 .toolStatus = "completed",
+             .toolOutput = e.output});
         }
         read.note(std::format("entries={} bytes={}", entries, watchOffset_ - before));
         if (items.empty() && !std::exchange(emptyNoted_, true)) {
@@ -998,6 +998,7 @@ void Thread::poll() {
     bool exited = false; // the agent died: what is on screen stays, and the next start resumes without a replay
     bool followAfter = false;
     bool next = false; // a turn ended: the queue moves on
+    const char* nextWhy = "turn-ended";
     auto append = [this](Item::Kind kind, const std::string& text) {
         if (items.empty() || items.back().kind != kind) {
             items.push_back({.kind = kind});
@@ -1072,6 +1073,11 @@ void Thread::poll() {
             }
             if (!heldUser_.empty()) {
                 add({.kind = Item::Kind::User, .text = std::exchange(heldUser_, {})});
+            }
+            // a resume after a lost connection starts no turn, so nothing would end and flush what waited
+            if (!queue.empty() && heldPrompt_.empty() && !next) {
+                next = true;
+                nextWhy = "session-ready";
             }
             break;
         case AcpEvent::Type::MessageDelta:
@@ -1302,7 +1308,7 @@ void Thread::poll() {
         flushPending_ = false;
         const Queued waiting = queue.front();
         queue.erase(queue.begin());
-        trace::event("queue.flush", std::format("reason=turn-ended waited_ms={:.0f} left={}", waiting.at ? trace::nowMs() - static_cast<double>(waiting.at) : 0.0, queue.size()));
+        trace::event("queue.flush", std::format("reason={} waited_ms={:.0f} left={}", nextWhy, waiting.at ? trace::nowMs() - static_cast<double>(waiting.at) : 0.0, queue.size()));
         send(waiting.text, waiting.files, waiting.extra);
         AcpHost::wake(); // a frame now: the next turn does not wait for an input event
     }

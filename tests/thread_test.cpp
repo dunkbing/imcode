@@ -73,6 +73,25 @@ int main(int argc, char** argv) {
         }
         return 1;
     }
+    // a message queued while the connection was dead: the agent resumes with no prompt, no turn ends, and it still goes, once
+    {
+        Thread r(".", "claude-code");
+        r.queue.push_back({"after reconnect", {}});
+        r.wake();
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while ((r.busy() || !r.queue.empty() || r.items.size() < 2) && std::chrono::steady_clock::now() < until) {
+            r.poll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        for (int i = 0; i < 20; ++i) { // a duplicate would show up now
+            r.poll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (!r.queue.empty() || r.items.size() != 2 || r.items[0].text != "after reconnect") {
+            std::printf("FAILED: queued message after reconnect, queue=%zu items=%zu\n", r.queue.size(), r.items.size());
+            return 1;
+        }
+    }
     // the core's part and this device's go to their own files, and load puts them back together
     {
         const auto dir = std::filesystem::temp_directory_path() / "imcode-store-split-test";
